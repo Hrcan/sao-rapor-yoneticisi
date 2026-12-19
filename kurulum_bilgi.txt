@@ -1,0 +1,17 @@
+﻿SAO Rapor ve Envanter Yöneticisi'ne hoş geldiniz.
+
+Ana sistemler ve yazılım operasyon ekipleri için hazırlanmış masaüstü uygulamasıdır. Uygulamada şunlar bulunur:
+
+ - Ana Sayfa: KPI kartları, hata trendi, JCL sahiplik hedefi, anomali ve sistem sağlığı
+ - Genel Bakış: Dönem seçimli grafikler ve %50+ anomali uyarı kartı
+ - Veri Yükleme: Sürükle-bırak .TXT / .xlsx rapor yükleme, otomatik yedek
+ - JCL Envanteri ve Ekipler: Ekip atama, eşleşmemiş JCL'ler, çakışma yönetimi
+ - Raporlar: Excel / PDF çıktıları ve JCL - Ekip trend analizi
+ - Analiz: Kronik hatalı işler, darboğazlar, dönem karşılaştırma (COBIT DS13 / ITIL)
+ - CA-7 İş Akışları: LJOB çıktısı ayrıştırma, ön şart / devam ağaçları, görsel akış şeması, delta senkronizasyon
+ - Veritabanı Yönetimi ve SQL Konsolu
+ - Kullanım Kılavuzu ve 4 tema (Açık, Koyu, Arctic Ice, Cyber Lime)
+
+Sonraki ekranda uygulamanın kurulacağı klasörü seçebilirsiniz.
+Verileriniz (veritabanı, yedekler, loglar, çıktı raporları) kullanıcı profilinizde
+%LOCALAPPDATA%\SAO_Rapor_Yoneticisi klasöründe saklanır; güncelleme ve kaldırmada korunur.
