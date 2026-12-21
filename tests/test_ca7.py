@@ -204,6 +204,235 @@ class CA7Testleri(unittest.TestCase):
         self.assertEqual(d_002["dogrudan_devamlar"], ["WKLYAUDT"])
         self.assertEqual(d_003["dogrudan_devamlar"], ["EOMCLOSE"])
 
+    def test_beraber_calismaz_alt_dallari_acilmaz(self) -> None:
+        from app.ca7.graf import beraber_calismaz_mi
+
+        self.assertTrue(beraber_calismaz_mi("/MUTEX"))
+        self.assertTrue(beraber_calismaz_mi("  /EXTPAY01 "))
+        self.assertFalse(beraber_calismaz_mi("FINBAT01"))
+        self.assertFalse(beraber_calismaz_mi(""))
+
+        # A -> B -> /MUTEX ve X -> /MUTEX -> Y -> Z
+        metin = """
+ JOBAA001 001 JOBAA001 JOBAA001 000 ALL  *NONE*  YES   001 005 0100  23318/0100
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=JOBBB001 SCHID=001
+ JOBBB001 001 JOBBB001 JOBBB001 000 ALL  *NONE*  YES   001 005 0100  23318/0110
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=/MUTEX   SCHID=001
+ JOBXX001 001 JOBXX001 JOBXX001 000 ALL  *NONE*  YES   001 005 0100  23318/0120
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=/MUTEX   SCHID=001
+ JOBYY001 001 JOBYY001 JOBYY001 000 ALL  *NONE*  YES   001 005 0100  23318/0200
+        ---------------- REQUIREMENTS -----------------
+        JOB=/MUTEX          SCHID=000   VRSN=23090/0800   LEADTM=05
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=JOBZZ001 SCHID=001
+ JOBZZ001 001 JOBZZ001 JOBZZ001 000 ALL  *NONE*  YES   001 005 0100  23318/0230
+"""
+        veri = ca7_metin_ayristir(metin, kaynak_dosya="mutex.txt")
+        self.ca7_db.veri_yukle(veri, temizle=True)
+
+        def _tum_adlar(dugum: dict) -> set[str]:
+            adlar = {dugum["job_adi"]}
+            for c in dugum.get("cocuklar", []):
+                adlar |= _tum_adlar(c)
+            return adlar
+
+        detay_a = self.ca7_db.is_detay("JOBAA001")
+        dev_a = detay_a["devam_agaci"]
+        self.assertFalse(dev_a["kesildi"])
+        self.assertEqual(dev_a["beraber_calismaz_sayisi"], 1)
+        self.assertEqual(dev_a["toplam_bagli_is"], 2)  # JOBBB001 ve /MUTEX
+        b_dugum = dev_a["kok"]["cocuklar"][0]
+        self.assertEqual(b_dugum["job_adi"], "JOBBB001")
+        mutex_dugum = b_dugum["cocuklar"][0]
+        self.assertEqual(mutex_dugum["job_adi"], "/MUTEX")
+        self.assertTrue(mutex_dugum["beraber_calismaz"])
+        self.assertEqual(mutex_dugum["cocuklar"], [])
+        dev_adlar = _tum_adlar(dev_a["kok"])
+        self.assertNotIn("JOBYY001", dev_adlar)
+        self.assertNotIn("JOBZZ001", dev_adlar)
+
+        detay_z = self.ca7_db.is_detay("JOBZZ001")
+        on_z = detay_z["on_sart_agaci"]
+        self.assertFalse(on_z["kesildi"])
+        self.assertEqual(on_z["beraber_calismaz_sayisi"], 1)
+        y_dugum = on_z["kok"]["cocuklar"][0]
+        self.assertEqual(y_dugum["job_adi"], "JOBYY001")
+        mutex_on = y_dugum["cocuklar"][0]
+        self.assertEqual(mutex_on["job_adi"], "/MUTEX")
+        self.assertTrue(mutex_on["beraber_calismaz"])
+        self.assertEqual(mutex_on["cocuklar"], [])
+        on_adlar = _tum_adlar(on_z["kok"])
+        self.assertNotIn("JOBAA001", on_adlar)
+        self.assertNotIn("JOBBB001", on_adlar)
+        self.assertNotIn("JOBXX001", on_adlar)
+
+    def test_beraber_calismaz_coklu_dal_acilanlar_etkilenmez(self) -> None:
+        # KOK -> DAL1 -> /MUTEX ve KOK -> DAL2 -> /MUTEX; /MUTEX -> YAN1
+        metin = """
+ KOKJOB01 001 KOKJOB01 KOKJOB01 000 ALL  *NONE*  YES   001 005 0100  23318/0100
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=DALJOB01 SCHID=001
+           JOB=DALJOB02 SCHID=001
+ DALJOB01 001 DALJOB01 DALJOB01 000 ALL  *NONE*  YES   001 005 0100  23318/0110
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=/MUTEX   SCHID=001
+ DALJOB02 001 DALJOB02 DALJOB02 000 ALL  *NONE*  YES   001 005 0100  23318/0120
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=/MUTEX   SCHID=001
+ YANJOB01 001 YANJOB01 YANJOB01 000 ALL  *NONE*  YES   001 005 0100  23318/0200
+        ---------------- REQUIREMENTS -----------------
+        JOB=/MUTEX          SCHID=000   VRSN=23090/0800   LEADTM=05
+"""
+        veri = ca7_metin_ayristir(metin, kaynak_dosya="coklu_dal.txt")
+        self.ca7_db.veri_yukle(veri, temizle=True)
+
+        detay = self.ca7_db.is_detay("KOKJOB01")
+        dev = detay["devam_agaci"]
+        self.assertEqual(dev["beraber_calismaz_sayisi"], 1)
+        self.assertEqual(dev["toplam_bagli_is"], 3)  # DALJOB01, DALJOB02, /MUTEX
+        self.assertFalse(dev["kesildi"])
+
+        dallar = dev["kok"]["cocuklar"]
+        self.assertEqual([d["job_adi"] for d in dallar], ["DALJOB01", "DALJOB02"])
+        for dal in dallar:
+            self.assertEqual(len(dal["cocuklar"]), 1)
+            m = dal["cocuklar"][0]
+            self.assertEqual(m["job_adi"], "/MUTEX")
+            self.assertTrue(m["beraber_calismaz"])
+            self.assertFalse(m["tekrar"])
+            self.assertEqual(m["cocuklar"], [])
+
+    def test_beraber_calismaz_kok_secilirse_derinlik_1(self) -> None:
+        # UST0 -> UST1 -> /MUTEX -> ALT1 -> ALT2
+        metin = """
+ USTJOB00 001 USTJOB00 USTJOB00 000 ALL  *NONE*  YES   001 005 0100  23318/0100
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=USTJOB01 SCHID=001
+ USTJOB01 001 USTJOB01 USTJOB01 000 ALL  *NONE*  YES   001 005 0100  23318/0110
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=/MUTEX   SCHID=001
+ ALTJOB01 001 ALTJOB01 ALTJOB01 000 ALL  *NONE*  YES   001 005 0100  23318/0200
+        ---------------- REQUIREMENTS -----------------
+        JOB=/MUTEX          SCHID=000   VRSN=23090/0800   LEADTM=05
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=ALTJOB02 SCHID=001
+ ALTJOB02 001 ALTJOB02 ALTJOB02 000 ALL  *NONE*  YES   001 005 0100  23318/0230
+"""
+        veri = ca7_metin_ayristir(metin, kaynak_dosya="kok_mutex.txt")
+        self.ca7_db.veri_yukle(veri, temizle=True)
+
+        self.assertTrue(self.ca7_db.is_var_mi("/MUTEX"))
+        self.assertFalse(self.ca7_db.is_var_mi("MUTEX"))
+        self.assertTrue(self.ca7_db.is_var_mi("USTJOB01"))
+
+        detay = self.ca7_db.is_detay("/MUTEX")
+        on_agac = detay["on_sart_agaci"]
+        dev_agac = detay["devam_agaci"]
+
+        self.assertTrue(on_agac["kok"]["beraber_calismaz"])
+        self.assertEqual(on_agac["maks_derinlik"], 1)
+        self.assertEqual(on_agac["toplam_bagli_is"], 1)
+        self.assertFalse(on_agac["kesildi"])
+        self.assertEqual([c["job_adi"] for c in on_agac["kok"]["cocuklar"]], ["USTJOB01"])
+        self.assertEqual(on_agac["kok"]["cocuklar"][0]["cocuklar"], [])
+
+        self.assertEqual(dev_agac["maks_derinlik"], 1)
+        self.assertEqual(dev_agac["toplam_bagli_is"], 1)
+        self.assertFalse(dev_agac["kesildi"])
+        self.assertEqual([c["job_adi"] for c in dev_agac["kok"]["cocuklar"]], ["ALTJOB01"])
+        self.assertEqual(dev_agac["kok"]["cocuklar"][0]["cocuklar"], [])
+
+    def test_beraber_calismaz_sablon_ve_excel(self) -> None:
+        import openpyxl
+
+        from app.ca7.sablon import ca7_akis_excel_olustur, ca7_akis_metni_uret
+
+        metin = """
+ MERKEZ01 001 MERKEZ01 MERKEZ01 000 ALL  *NONE*  YES   001 005 0100  23318/0100
+        ---------------- REQUIREMENTS -----------------
+        JOB=ONJOB001        SCHID=001   VRSN=23100/0900   LEADTM=05
+        JOB=/ONMUTEX        SCHID=000   VRSN=23090/0800   LEADTM=05
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=DEVJOB01 SCHID=001
+           JOB=/DEVMUTX SCHID=001
+"""
+        veri = ca7_metin_ayristir(metin, kaynak_dosya="sablon_mutex.txt")
+        self.ca7_db.veri_yukle(veri, temizle=True)
+        detay = self.ca7_db.is_detay("MERKEZ01")
+
+        akis_metni = ca7_akis_metni_uret(detay)
+        self.assertIn("/ONMUTEX [BERABER ÇALIŞMAZ]", akis_metni)
+        self.assertIn("/DEVMUTX [BERABER ÇALIŞMAZ]", akis_metni)
+        self.assertNotIn("/ONMUTEX [BERABER ÇALIŞMAZ]  (REF)", akis_metni)
+        self.assertIn("beraber çalışmama", akis_metni)
+
+        hedef = Path(self.gecici.name) / "MERKEZ01_sablon.xlsx"
+        ca7_akis_excel_olustur(hedef, detay)
+        wb = openpyxl.load_workbook(hedef)
+        try:
+            ws_on = wb["Ön Şart Ağacı"]
+            self.assertEqual(ws_on.column_dimensions["F"].width, 18)
+            on_satirlar = {
+                ws_on.cell(row=r, column=4).value: ws_on.cell(row=r, column=6).value
+                for r in range(2, ws_on.max_row + 1)
+            }
+            self.assertEqual(on_satirlar["/ONMUTEX"], "Beraber Çalışmaz")
+            self.assertEqual(on_satirlar["ONJOB001"], "Aktif")
+
+            ws_dev = wb["Devam Ağacı"]
+            self.assertEqual(ws_dev.column_dimensions["F"].width, 18)
+            dev_satirlar = {
+                ws_dev.cell(row=r, column=4).value: ws_dev.cell(row=r, column=6).value
+                for r in range(2, ws_dev.max_row + 1)
+            }
+            self.assertEqual(dev_satirlar["/DEVMUTX"], "Beraber Çalışmaz")
+            self.assertEqual(dev_satirlar["DEVJOB01"], "Aktif")
+        finally:
+            wb.close()
+
+    def test_sema_katmanlama_ayni_slash_iki_tarafta(self) -> None:
+        from app.ca7.sema import _agac_katmanla
+
+        metin = """
+ ORTAJOB1 001 ORTAJOB1 ORTAJOB1 000 ALL  *NONE*  YES   001 005 0100  23318/0100
+        ---------------- REQUIREMENTS -----------------
+        JOB=ONJOB001        SCHID=001   VRSN=23100/0900   LEADTM=05
+        JOB=/MUTEX          SCHID=000   VRSN=23090/0800   LEADTM=05
+        --------------------------- SUCCESSOR JOBS ----------------------------
+           JOB=DEVJOB01 SCHID=001
+           JOB=/MUTEX   SCHID=001
+"""
+        veri = ca7_metin_ayristir(metin, kaynak_dosya="sema_mutex.txt")
+        self.ca7_db.veri_yukle(veri, temizle=True)
+        detay = self.ca7_db.is_detay("ORTAJOB1")
+
+        on_dugum, on_kenar = _agac_katmanla(detay["on_sart_agaci"], -1)
+        dev_dugum, dev_kenar = _agac_katmanla(detay["devam_agaci"], 1)
+
+        self.assertIn("on:/MUTEX", on_dugum)
+        self.assertIn("dev:/MUTEX", dev_dugum)
+        self.assertNotIn("/MUTEX", on_dugum)
+        self.assertNotIn("/MUTEX", dev_dugum)
+        self.assertEqual(on_dugum["on:/MUTEX"]["job_adi"], "/MUTEX")
+        self.assertEqual(dev_dugum["dev:/MUTEX"]["job_adi"], "/MUTEX")
+        self.assertEqual(on_dugum["on:/MUTEX"]["katman"], -1)
+        self.assertEqual(dev_dugum["dev:/MUTEX"]["katman"], 1)
+        self.assertTrue(on_dugum["on:/MUTEX"]["beraber_calismaz"])
+        self.assertTrue(dev_dugum["dev:/MUTEX"]["beraber_calismaz"])
+
+        # Birleşik düğüm haritasında birbirini ezmez ve tüm kenarlar soldan sağa ileri akar
+        birlesik = {**on_dugum, **dev_dugum}
+        birlesik["ORTAJOB1"] = {"job_adi": "ORTAJOB1", "katman": 0}
+        self.assertIn(("on:/MUTEX", "ORTAJOB1", False, True), on_kenar)
+        self.assertIn(("ORTAJOB1", "dev:/MUTEX", False, True), dev_kenar)
+        self.assertIn(("ONJOB001", "ORTAJOB1", False, False), on_kenar)
+        self.assertIn(("ORTAJOB1", "DEVJOB01", False, False), dev_kenar)
+        for kaynak, hedef, _dongu, _bc in [*on_kenar, *dev_kenar]:
+            self.assertLess(birlesik[kaynak]["katman"], birlesik[hedef]["katman"])
+
 
 if __name__ == "__main__":
     unittest.main()

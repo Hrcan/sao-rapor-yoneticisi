@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ca7.db import CA7Veritabani
+from app.ca7.graf import beraber_calismaz_mi
 from app.ca7.parser import ca7_dosya_ayristir, saat_bicimle
 from app.ca7.sablon import ca7_akis_excel_olustur, ca7_akis_metni_uret
 from app.ca7.sema import CA7AkisSemasiWidget
@@ -124,6 +125,7 @@ class CA7SayfasiMixin:
             hdr.setSectionResizeMode(col_i, QHeaderView.ResizeMode.Fixed)
             self.tbl_ca7_isler.setColumnWidth(col_i, w)
         self.tbl_ca7_isler.itemSelectionChanged.connect(self._ca7_is_secildi)
+        self.tbl_ca7_isler.cellDoubleClicked.connect(lambda _r, _c: self._ca7_is_secildi())
         sol_duzen.addWidget(self.tbl_ca7_isler, 1)
         ana_splitter.addWidget(sol_kutu)
 
@@ -162,7 +164,7 @@ class CA7SayfasiMixin:
         sema_ust.addWidget(btn_sema_png)
         sema_duzen.addLayout(sema_ust)
         self.w_ca7_sema = CA7AkisSemasiWidget(
-            sema_ust_kutu, cift_tik_cb=self._ca7_detay_goster
+            sema_ust_kutu, cift_tik_cb=self._ca7_baglanti_cift_tikla
         )
         sema_duzen.addWidget(self.w_ca7_sema, 1)
         sema_sayfa.addWidget(sema_ust_kutu)
@@ -344,10 +346,21 @@ class CA7SayfasiMixin:
         if it:
             self._ca7_detay_goster(it.text())
 
+    def _ca7_baglanti_cift_tikla(self, job_adi: str) -> None:
+        hedef = str(job_adi or "").strip().upper()
+        if not hedef:
+            return
+        if beraber_calismaz_mi(hedef):
+            asil_is = hedef.lstrip("/")
+            if asil_is and self.ca7_db.is_var_mi(asil_is):
+                self._ca7_detay_goster(asil_is)
+                return
+        self._ca7_detay_goster(hedef)
+
     def _ca7_agac_cift_tikla(self, item: QTreeWidgetItem) -> None:
         job_adi = item.data(0, Qt.ItemDataRole.UserRole)
         if job_adi:
-            self._ca7_detay_goster(str(job_adi))
+            self._ca7_baglanti_cift_tikla(str(job_adi))
 
     def _ca7_silinen_yenile(self) -> None:
         if not hasattr(self, "tbl_ca7_silinen"):
@@ -387,6 +400,17 @@ class CA7SayfasiMixin:
 
         self._ca7_son_detay = detay
         is_b = detay["is"]
+        # Sol iş listesinde yeni merkez işi seçili hale getir (sinyal döngüsü olmadan)
+        if hasattr(self, "tbl_ca7_isler"):
+            self.tbl_ca7_isler.blockSignals(True)
+            hedef_ad = str(is_b["job_adi"]).upper()
+            for row_i in range(self.tbl_ca7_isler.rowCount()):
+                item_ad = self.tbl_ca7_isler.item(row_i, 0)
+                if item_ad and item_ad.text().upper() == hedef_ad:
+                    self.tbl_ca7_isler.selectRow(row_i)
+                    self.tbl_ca7_isler.scrollToItem(item_ad)
+                    break
+            self.tbl_ca7_isler.blockSignals(False)
         aktif_yazi = "Aktif" if is_b["aktif"] else "Pasif"
         self.lbl_ca7_secili.setText(
             f"Seçili İş: {is_b['job_adi']}  •  Tür: {is_b['tur'] or '-'}  •  "
@@ -473,18 +497,36 @@ class CA7SayfasiMixin:
             ad = dugum["job_adi"]
             seviye = int(dugum.get("derinlik", 0))
             tur = str(dugum.get("tur", "") or "-")
+            bc = bool(dugum.get("beraber_calismaz", beraber_calismaz_mi(ad)))
             if dugum.get("dongu"):
                 durum = f"{tur} / DÖNGÜ"
+            elif bc:
+                durum = "Beraber Çalışmaz"
             elif tur == "REF":
                 durum = "Dış / REF"
             else:
                 durum = f"{tur} / {'Aktif' if dugum.get('aktif', True) else 'Pasif'}"
-            etiket = f"[S{seviye}] {ad}" + (" [DÖNGÜ]" if dugum.get("dongu") else "")
+
+            ek_etiket = ""
+            if dugum.get("dongu"):
+                ek_etiket = " [DÖNGÜ]"
+            elif bc:
+                ek_etiket = " [BERABER ÇALIŞMAZ]"
+            etiket = f"[S{seviye}] {ad}{ek_etiket}"
             saat = str(dugum.get("zaman_ozeti", "") or "-")
             if saat == "Zamanlama yok":
                 saat = "-"
             satir_item = QTreeWidgetItem([etiket, saat, durum])
             satir_item.setData(0, Qt.ItemDataRole.UserRole, ad)
+            if bc:
+                asil_ad = ad.lstrip("/") or ad
+                aciklama = (
+                    f"{ad} — Beraber Çalışmama (Mutual Exclusion) Kuralı\n"
+                    f"'{asil_ad}' işiyle aynı anda çalışmamayı ifade eder; alt dalları açılmaz.\n"
+                    "İlgili işe gitmek için çift tıklayın."
+                )
+                for col_i in range(3):
+                    satir_item.setToolTip(col_i, aciklama)
             if seviye == 0:
                 f = satir_item.font(0)
                 f.setBold(True)
@@ -492,6 +534,9 @@ class CA7SayfasiMixin:
             if dugum.get("dongu"):
                 satir_item.setForeground(0, QColor("#DC2626"))
                 satir_item.setForeground(2, QColor("#DC2626"))
+            elif bc:
+                satir_item.setForeground(0, QColor("#DB2777"))
+                satir_item.setForeground(2, QColor("#DB2777"))
             elif tur == "REF":
                 satir_item.setForeground(0, QColor("#6B7280"))
                 satir_item.setForeground(2, QColor("#6B7280"))
@@ -507,11 +552,13 @@ class CA7SayfasiMixin:
 
         _ekle(None, agac_veri["kok"])
         agac_widget.expandAll()
+        bc_n = int(agac_veri.get("beraber_calismaz_sayisi", 0))
+        bc_not = f" ({bc_n} beraber çalışmaz)" if bc_n > 0 else ""
         ek = "  •  ⚠ Döngü tespit edildi" if agac_veri.get("dongu_var") else ""
         if agac_veri.get("kesildi"):
             ek += "  •  ⚠ Güvenlik sınırında kesildi"
         ozet_label.setText(
-            f"Toplam bağlı iş: {agac_veri['toplam_bagli_is']}  •  "
+            f"Toplam bağlı iş: {agac_veri['toplam_bagli_is']}{bc_not}  •  "
             f"Derinlik: {agac_veri['maks_derinlik']}{ek}"
         )
 

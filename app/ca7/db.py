@@ -604,6 +604,18 @@ class CA7Veritabani:
                 )
             return sonuc
 
+    def is_var_mi(self, job_adi: str) -> bool:
+        """Verilen job adının ca7_isler tablosunda kayıtlı olup olmadığını döndürür."""
+        hedef = str(job_adi or "").strip().upper()
+        if not hedef:
+            return False
+        with self._baglanti() as conn:
+            r = conn.execute(
+                "SELECT 1 FROM ca7_isler WHERE job_adi = ? LIMIT 1",
+                (hedef,),
+            ).fetchone()
+            return r is not None
+
     def is_detay(
         self,
         job_adi: str,

@@ -9,6 +9,7 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
+from app.ca7.graf import beraber_calismaz_mi
 from app.ca7.parser import saat_bicimle
 from app.exporters import _excel_guvenli_deger as _hucre_guvenli
 
@@ -19,13 +20,19 @@ def _agac_satirlari(agac_veri: dict[str, Any]) -> list[str]:
 
     def _yaz(dugum: dict[str, Any], onek: str, son_mu: bool, kok_mu: bool) -> None:
         ad = dugum["job_adi"]
-        etiket = f"{ad} [DÖNGÜ]" if dugum.get("dongu") else ad
+        bc = bool(dugum.get("beraber_calismaz", beraber_calismaz_mi(ad)))
+        if dugum.get("dongu"):
+            etiket = f"{ad} [DÖNGÜ]"
+        elif bc:
+            etiket = f"{ad} [BERABER ÇALIŞMAZ]"
+        else:
+            etiket = ad
         saat = dugum.get("zaman_ozeti", "")
         tur = dugum.get("tur", "")
         ek_parca = []
         if saat and saat != "Zamanlama yok":
             ek_parca.append(saat)
-        if tur and tur not in ("ALL", ""):
+        if tur and tur not in ("ALL", "") and not (bc and tur == "REF"):
             ek_parca.append(tur)
         ek = f"  ({', '.join(ek_parca)})" if ek_parca else ""
         if kok_mu:
@@ -52,13 +59,20 @@ def _agac_duz_liste(agac_veri: dict[str, Any], yon_etiket: str) -> list[dict[str
     def _gez(dugum: dict[str, Any], ebeveyn: str) -> None:
         seviye = int(dugum.get("derinlik", 0))
         if seviye > 0:
-            durum = "DÖNGÜ" if dugum.get("dongu") else ("Aktif" if dugum.get("aktif", True) else "Pasif")
+            ad = dugum["job_adi"]
+            bc = bool(dugum.get("beraber_calismaz", beraber_calismaz_mi(ad)))
+            if dugum.get("dongu"):
+                durum = "DÖNGÜ"
+            elif bc:
+                durum = "Beraber Çalışmaz"
+            else:
+                durum = "Aktif" if dugum.get("aktif", True) else "Pasif"
             liste.append(
                 {
                     "yon": yon_etiket,
                     "seviye": f"S{seviye}",
                     "ebeveyn": ebeveyn,
-                    "job_adi": dugum["job_adi"],
+                    "job_adi": ad,
                     "tur": dugum.get("tur", ""),
                     "durum": durum,
                     "zaman_ozeti": dugum.get("zaman_ozeti", ""),
@@ -93,6 +107,11 @@ def ca7_akis_metni_uret(detay: dict[str, Any]) -> str:
         "-" * 72,
     ]
     satirlar.extend(_agac_satirlari(on_agac))
+    if int(on_agac.get("beraber_calismaz_sayisi", 0)) > 0:
+        satirlar.append(
+            f"ℹ Not: '/' ile başlayan {on_agac['beraber_calismaz_sayisi']} kayıt beraber çalışmama "
+            "(mutual exclusion) kuralıdır; alt akışları açılmamıştır."
+        )
     if on_agac.get("dongu_var"):
         satirlar.append("⚠ Uyarı: Ön şart ağacında döngü (cycle) tespit edildi.")
 
@@ -104,6 +123,11 @@ def ca7_akis_metni_uret(detay: dict[str, Any]) -> str:
         ]
     )
     satirlar.extend(_agac_satirlari(dev_agac))
+    if int(dev_agac.get("beraber_calismaz_sayisi", 0)) > 0:
+        satirlar.append(
+            f"ℹ Not: '/' ile başlayan {dev_agac['beraber_calismaz_sayisi']} kayıt beraber çalışmama "
+            "(mutual exclusion) kuralıdır; alt akışları açılmamıştır."
+        )
     if dev_agac.get("dongu_var"):
         satirlar.append("⚠ Uyarı: Devam ağacında döngü (cycle) tespit edildi.")
 
@@ -192,7 +216,7 @@ def ca7_akis_excel_olustur(dosya_yolu: Path | str, detay: dict[str, Any]) -> Pat
                     _hucre_guvenli(satir["zaman_ozeti"]),
                 ]
             )
-        for col, w in (("A", 12), ("B", 9), ("C", 16), ("D", 18), ("E", 10), ("F", 12), ("G", 34)):
+        for col, w in (("A", 12), ("B", 9), ("C", 16), ("D", 18), ("E", 10), ("F", 18), ("G", 34)):
             ws.column_dimensions[col].width = w
 
     ws_zam = wb.create_sheet(title="Çalışma Saatleri")
