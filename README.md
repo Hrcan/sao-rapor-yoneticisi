@@ -2,7 +2,7 @@
 
 Ana sistemler ve yazılım operasyon ekipleri için geliştirilmiş; **hatalı biten işler**, **uzun süren işler**, **JCL–ekip envanteri**, **trend analizleri** ve **COBIT DS13 / ITIL uyumlu operasyon raporları** sunan masaüstü uygulamasıdır.
 
-> **Sürüm:** `v0.19.0` · **Teknoloji:** Python 3.13 + PySide6 + SQLite + openpyxl · **CI:** GitHub Actions (`unittest` 30/30 OK)
+> **Sürüm:** `v0.20.0` · **Teknoloji:** Python 3.13 + PySide6 + SQLite + openpyxl · **CI:** GitHub Actions (`unittest`)
 
 ---
 

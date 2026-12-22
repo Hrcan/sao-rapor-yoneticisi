@@ -1,5 +1,12 @@
 # Değişiklik Günlüğü (CHANGELOG)
 
+## [v0.20.0] - 2026-12-22
+### Eklendi / İyileştirildi
+- **CA-7 `/JCL` Beraber Çalışmaz Ayrımı (`app/ca7/`):** `/` önekli negatif bağımlılıkların normal ön şartlardan ayrılması, görsel şema ve şablonlarda ayrı gösterimi.
+- **CA-7 İlk / Son İş Odaklama ve Çift Tıkla Merkez İş (`app/ca7/sema.py`, `app/ui/sayfalar/ca7.py`):** Akış şemasında ilk/son işe tek tıkla odaklanma ve herhangi bir iş kartına çift tıklayarak o işi merkez iş yapma.
+- **Otomatik Windows `.exe` Derleme ve GitHub Release (`.github/workflows/release-windows.yml`):** Etiket (`v*`) push edildiğinde Windows runner üzerinde PyInstaller + Inno Setup 6 ile kurulum `.exe`, portable `.zip` ve `SHA256.txt` otomatik üretilip GitHub Releases sayfasına eklenir.
+- **CI Test Düzeltmesi (`.github/workflows/test.yml`):** Ubuntu runner'da `PySide6.QtGui` için `libegl1` / `libgl1` / `libxkbcommon0` ve `QT_QPA_PLATFORM=offscreen` desteği eklendi.
+
 ## [v0.19.0] - 2026-12-19
 ### Eklendi
 - **Uygulama Logosu (`assets/`):** Buz mavisi kalkan ve "SAO" monogramlı logo; pencere/görev çubuğu ikonu ve `.exe` ikonu olarak bağlandı (`logo.png`, `logo.ico`).

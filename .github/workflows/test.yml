@@ -18,8 +18,13 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Sistem grafik kütüphanelerini kur (PySide6 headless)
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0
+
       - name: Bağımlılıkları yükle
         run: pip install -r requirements.txt
 
       - name: Birim testlerini çalıştır
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -m unittest discover -s tests -v
