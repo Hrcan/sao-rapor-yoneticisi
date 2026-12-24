@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.ca7.graf import agac_olustur
+from app.ca7.graf import agac_olustur, beraber_calismaz_mi
 from app.ca7.parser import julyen_tarih_bicimle, saat_bicimle
 from app.veritabani.sabitler import PROJE_KOKU
 
@@ -46,6 +46,7 @@ class CA7Veritabani:
         self.db_yolu = Path(db_yolu) if db_yolu else VARSAYILAN_CA7_DB_YOLU
         self.db_yolu.parent.mkdir(parents=True, exist_ok=True)
         self._kilit = threading.RLock()
+        self._onbellek: dict[str, Any] | None = None
         self.sema_olustur()
 
     @contextmanager
@@ -272,6 +273,7 @@ class CA7Veritabani:
                 (kaynak_dosya, len(isler), len(bagimliliklar), zaman),
             )
 
+        self._onbellek_temizle()
         return {"is_sayisi": len(isler), "baglanti_sayisi": len(bagimliliklar)}
 
     def ayar_getir(self, anahtar: str, varsayilan: str = "") -> str:
@@ -303,6 +305,7 @@ class CA7Veritabani:
                 DELETE FROM ca7_yuklemeler;
                 """
             )
+        self._onbellek_temizle()
 
     def silinen_listele(self, limit: int = 500) -> list[dict[str, Any]]:
         with self._baglanti() as conn:
@@ -529,7 +532,88 @@ class CA7Veritabani:
                 (kaynak_dosya, len(yeni_isler_map), len(yeni_bag_map), zaman),
             )
 
+        self._onbellek_temizle()
         return sayac
+
+    def _onbellek_temizle(self) -> None:
+        with self._kilit:
+            self._onbellek = None
+
+    def _onbellek_getir(self) -> dict[str, Any]:
+        """CA-7 iş, zamanlama ve bağlantı grafını bellek içi önbellekte tutar."""
+        with self._kilit:
+            if self._onbellek is not None:
+                return self._onbellek
+            with self._baglanti() as conn:
+                zaman_map = self._zaman_haritasi(conn)
+                is_bilgileri: dict[str, dict[str, Any]] = {}
+                for r in conn.execute("SELECT * FROM ca7_isler ORDER BY job_adi"):
+                    ad = str(r["job_adi"])
+                    keys = r.keys()
+                    zamanlar = zaman_map.get(ad, [])
+                    is_bilgileri[ad] = {
+                        "job_adi": ad,
+                        "jcl_id": str(r["jcl_id"]) if "jcl_id" in keys else "",
+                        "member": str(r["member"]) if "member" in keys else "",
+                        "system": str(r["system"]) if "system" in keys else "",
+                        "user_id": str(r["user_id"]) if "user_id" in keys else "",
+                        "tur": str(r["tur"]),
+                        "prose": str(r["prose"]) if "prose" in keys else "",
+                        "aktif": bool(r["aktif"]),
+                        "step_sayisi": int(r["step_sayisi"]) if "step_sayisi" in keys else 0,
+                        "dd_sayisi": int(r["dd_sayisi"]) if "dd_sayisi" in keys else 0,
+                        "calisma_sayisi": int(r["calisma_sayisi"]) if "calisma_sayisi" in keys else 0,
+                        "son_calisma": str(r["son_calisma"]),
+                        "son_calisma_tarih": julyen_tarih_bicimle(str(r["son_calisma"])),
+                        "takvim": str(r["takvim"]),
+                        "zaman_ozeti": _zaman_ozeti_uret(zamanlar),
+                    }
+
+                bagimliliklar: list[tuple[str, str, str]] = []
+                on_komsu_tumu: dict[str, list[str]] = {}
+                dev_komsu_tumu: dict[str, list[str]] = {}
+                on_say: dict[str, int] = {}
+                dev_say: dict[str, int] = {}
+                for r in conn.execute("SELECT kaynak_job, hedef_job, schid FROM ca7_bagimliliklar"):
+                    k, h = str(r["kaynak_job"]), str(r["hedef_job"])
+                    r_schid = str(r["schid"] or "")
+                    bagimliliklar.append((k, h, r_schid))
+                    dev_komsu_tumu.setdefault(k, []).append(h)
+                    on_komsu_tumu.setdefault(h, []).append(k)
+                    dev_say[k] = dev_say.get(k, 0) + 1
+                    on_say[h] = on_say.get(h, 0) + 1
+
+                liste_satirlari: list[dict[str, Any]] = []
+                for ad, bilgi in is_bilgileri.items():
+                    zamanlar = zaman_map.get(ad, [])
+                    ilk = zamanlar[0] if zamanlar else {}
+                    on_n = on_say.get(ad, 0)
+                    dev_n = dev_say.get(ad, 0)
+                    liste_satirlari.append(
+                        {
+                            "job_adi": ad,
+                            "tur": bilgi["tur"],
+                            "aktif": bilgi["aktif"],
+                            "son_calisma": bilgi["son_calisma"],
+                            "takvim": bilgi["takvim"],
+                            "baslangic": saat_bicimle(ilk.get("startm", "") or ilk.get("subtm", "")),
+                            "bitis_hedef": saat_bicimle(ilk.get("dotm", "")),
+                            "zaman_ozeti": bilgi["zaman_ozeti"],
+                            "on_sart_sayisi": on_n,
+                            "devam_sayisi": dev_n,
+                            "beraber_calismaz": beraber_calismaz_mi(ad),
+                        }
+                    )
+
+            self._onbellek = {
+                "zaman_map": zaman_map,
+                "is_bilgileri": is_bilgileri,
+                "bagimliliklar": bagimliliklar,
+                "on_komsu_tumu": on_komsu_tumu,
+                "dev_komsu_tumu": dev_komsu_tumu,
+                "liste_satirlari": liste_satirlari,
+            }
+            return self._onbellek
 
     def ozet_istatistikler(self) -> dict[str, Any]:
         with self._baglanti() as conn:
@@ -563,58 +647,30 @@ class CA7Veritabani:
         arama: str = "",
         sadece_aktif: bool = False,
         sadece_bagli: bool = False,
+        beraber_calismaz_goster: bool = False,
     ) -> list[dict[str, Any]]:
         arama_u = arama.strip().upper()
-        with self._baglanti() as conn:
-            zaman_map = self._zaman_haritasi(conn)
-            on_say: dict[str, int] = {}
-            dev_say: dict[str, int] = {}
-            for r in conn.execute("SELECT kaynak_job, hedef_job FROM ca7_bagimliliklar"):
-                k, h = str(r["kaynak_job"]), str(r["hedef_job"])
-                dev_say[k] = dev_say.get(k, 0) + 1
-                on_say[h] = on_say.get(h, 0) + 1
-
-            sonuc: list[dict[str, Any]] = []
-            for r in conn.execute("SELECT * FROM ca7_isler ORDER BY job_adi"):
-                ad = str(r["job_adi"])
-                aktif = bool(r["aktif"])
-                on_n = on_say.get(ad, 0)
-                dev_n = dev_say.get(ad, 0)
-                if arama_u and arama_u not in ad:
-                    continue
-                if sadece_aktif and not aktif:
-                    continue
-                if sadece_bagli and (on_n == 0 and dev_n == 0):
-                    continue
-                zamanlar = zaman_map.get(ad, [])
-                ilk = zamanlar[0] if zamanlar else {}
-                sonuc.append(
-                    {
-                        "job_adi": ad,
-                        "tur": str(r["tur"]),
-                        "aktif": aktif,
-                        "son_calisma": str(r["son_calisma"]),
-                        "takvim": str(r["takvim"]),
-                        "baslangic": saat_bicimle(ilk.get("startm", "") or ilk.get("subtm", "")),
-                        "bitis_hedef": saat_bicimle(ilk.get("dotm", "")),
-                        "zaman_ozeti": _zaman_ozeti_uret(zamanlar),
-                        "on_sart_sayisi": on_n,
-                        "devam_sayisi": dev_n,
-                    }
-                )
-            return sonuc
+        onb = self._onbellek_getir()
+        sonuc: list[dict[str, Any]] = []
+        for s in onb["liste_satirlari"]:
+            if not beraber_calismaz_goster and s["beraber_calismaz"]:
+                continue
+            if arama_u and arama_u not in s["job_adi"]:
+                continue
+            if sadece_aktif and not s["aktif"]:
+                continue
+            if sadece_bagli and (s["on_sart_sayisi"] == 0 and s["devam_sayisi"] == 0):
+                continue
+            sonuc.append(s)
+        return sonuc
 
     def is_var_mi(self, job_adi: str) -> bool:
         """Verilen job adının ca7_isler tablosunda kayıtlı olup olmadığını döndürür."""
         hedef = str(job_adi or "").strip().upper()
         if not hedef:
             return False
-        with self._baglanti() as conn:
-            r = conn.execute(
-                "SELECT 1 FROM ca7_isler WHERE job_adi = ? LIMIT 1",
-                (hedef,),
-            ).fetchone()
-            return r is not None
+        onb = self._onbellek_getir()
+        return hedef in onb["is_bilgileri"]
 
     def is_detay(
         self,
@@ -625,66 +681,49 @@ class CA7Veritabani:
         """Seçili işin zamanlamalarını, doğrudan ve tam derinlikli ağaçlarını döndürür."""
         hedef = job_adi.strip().upper()
         schid_filtre = str(schid).strip() if schid else ""
-        with self._baglanti() as conn:
-            zaman_map = self._zaman_haritasi(conn)
-            is_bilgileri: dict[str, dict[str, Any]] = {}
-            for r in conn.execute("SELECT * FROM ca7_isler"):
-                ad = str(r["job_adi"])
-                is_bilgileri[ad] = {
-                    "job_adi": ad,
-                    "jcl_id": str(r["jcl_id"]) if "jcl_id" in r.keys() else "",
-                    "member": str(r["member"]) if "member" in r.keys() else "",
-                    "system": str(r["system"]) if "system" in r.keys() else "",
-                    "user_id": str(r["user_id"]) if "user_id" in r.keys() else "",
-                    "tur": str(r["tur"]),
-                    "prose": str(r["prose"]) if "prose" in r.keys() else "",
-                    "aktif": bool(r["aktif"]),
-                    "step_sayisi": int(r["step_sayisi"]) if "step_sayisi" in r.keys() else 0,
-                    "dd_sayisi": int(r["dd_sayisi"]) if "dd_sayisi" in r.keys() else 0,
-                    "calisma_sayisi": int(r["calisma_sayisi"]) if "calisma_sayisi" in r.keys() else 0,
-                    "son_calisma": str(r["son_calisma"]),
-                    "son_calisma_tarih": julyen_tarih_bicimle(str(r["son_calisma"])),
-                    "takvim": str(r["takvim"]),
-                    "zaman_ozeti": _zaman_ozeti_uret(zaman_map.get(ad, [])),
-                }
+        onb = self._onbellek_getir()
+        is_bilgileri = onb["is_bilgileri"]
+        zaman_map = onb["zaman_map"]
 
-            if hedef not in is_bilgileri:
-                raise KeyError(f"CA-7 işi bulunamadı: {hedef}")
+        if hedef not in is_bilgileri:
+            raise KeyError(f"CA-7 işi bulunamadı: {hedef}")
 
-            on_komsu: dict[str, list[str]] = {}
-            dev_komsu: dict[str, list[str]] = {}
-            for r in conn.execute("SELECT kaynak_job, hedef_job, schid FROM ca7_bagimliliklar"):
-                k, h = str(r["kaynak_job"]), str(r["hedef_job"])
-                r_schid = str(r["schid"] or "")
+        if not schid_filtre:
+            on_komsu = onb["on_komsu_tumu"]
+            dev_komsu = onb["dev_komsu_tumu"]
+        else:
+            on_komsu = {}
+            dev_komsu = {}
+            for k, h, r_schid in onb["bagimliliklar"]:
                 # SCHID filtresi verilmişse yalnızca eşleşen (veya 000 = tümü) bağlantıları dahil et
-                if schid_filtre and r_schid not in (schid_filtre, "000", ""):
+                if r_schid not in (schid_filtre, "000", ""):
                     continue
                 dev_komsu.setdefault(k, []).append(h)
                 on_komsu.setdefault(h, []).append(k)
 
-            on_agac = agac_olustur(
-                hedef,
-                on_komsu,
-                is_bilgileri,
-                maks_derinlik=maks_derinlik,
-            )
-            dev_agac = agac_olustur(
-                hedef,
-                dev_komsu,
-                is_bilgileri,
-                maks_derinlik=maks_derinlik,
-            )
+        on_agac = agac_olustur(
+            hedef,
+            on_komsu,
+            is_bilgileri,
+            maks_derinlik=maks_derinlik,
+        )
+        dev_agac = agac_olustur(
+            hedef,
+            dev_komsu,
+            is_bilgileri,
+            maks_derinlik=maks_derinlik,
+        )
 
-            tum_schidler = sorted(
-                {str(z.get("schid", "")) for z in zaman_map.get(hedef, []) if z.get("schid")}
-            )
-            return {
-                "is": is_bilgileri[hedef],
-                "zamanlamalar": zaman_map.get(hedef, []),
-                "schidler": tum_schidler,
-                "aktif_schid": schid_filtre,
-                "dogrudan_on_sartlar": sorted(on_komsu.get(hedef, [])),
-                "dogrudan_devamlar": sorted(dev_komsu.get(hedef, [])),
-                "on_sart_agaci": on_agac,
-                "devam_agaci": dev_agac,
-            }
+        tum_schidler = sorted(
+            {str(z.get("schid", "")) for z in zaman_map.get(hedef, []) if z.get("schid")}
+        )
+        return {
+            "is": is_bilgileri[hedef],
+            "zamanlamalar": zaman_map.get(hedef, []),
+            "schidler": tum_schidler,
+            "aktif_schid": schid_filtre,
+            "dogrudan_on_sartlar": sorted(on_komsu.get(hedef, [])),
+            "dogrudan_devamlar": sorted(dev_komsu.get(hedef, [])),
+            "on_sart_agaci": on_agac,
+            "devam_agaci": dev_agac,
+        }

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QTableView,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -36,6 +37,76 @@ from app.ca7.graf import beraber_calismaz_mi
 from app.ca7.parser import ca7_dosya_ayristir, saat_bicimle
 from app.ca7.sablon import ca7_akis_excel_olustur, ca7_akis_metni_uret
 from app.ca7.sema import CA7AkisSemasiWidget
+
+
+class _CA7IsTabloModeli(QAbstractTableModel):
+    """10.000+ CA-7 işini donmadan göstermek için sanal tablo modeli."""
+
+    _BASLIKLAR = ("Job Adı", "Tür", "Aktif", "Başlangıç", "Hedef", "Ön / Dev")
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._satirlar: list[dict[str, Any]] = []
+        self._indeks: dict[str, int] = {}
+
+    def veri_guncelle(self, satirlar: list[dict[str, Any]]) -> None:
+        self.beginResetModel()
+        self._satirlar = satirlar
+        self._indeks = {str(s["job_adi"]).upper(): i for i, s in enumerate(satirlar)}
+        self.endResetModel()
+
+    def satir_bul(self, job_adi: str) -> int:
+        return self._indeks.get(str(job_adi or "").strip().upper(), -1)
+
+    def job_adi_getir(self, row: int) -> str:
+        if 0 <= row < len(self._satirlar):
+            return str(self._satirlar[row]["job_adi"])
+        return ""
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._satirlar)
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._BASLIKLAR)
+
+    def headerData(
+        self,
+        section: int,
+        orientation: Qt.Orientation,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
+            if 0 <= section < len(self._BASLIKLAR):
+                return self._BASLIKLAR[section]
+        return None
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+        if not index.isValid():
+            return None
+        row = index.row()
+        col = index.column()
+        if row < 0 or row >= len(self._satirlar):
+            return None
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            if col in (1, 2, 3, 4, 5):
+                return int(Qt.AlignmentFlag.AlignCenter)
+            return int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        if role != Qt.ItemDataRole.DisplayRole:
+            return None
+        s = self._satirlar[row]
+        if col == 0:
+            return s["job_adi"]
+        if col == 1:
+            return s["tur"]
+        if col == 2:
+            return "Evet" if s["aktif"] else "Hayır"
+        if col == 3:
+            return s["baslangic"] or "-"
+        if col == 4:
+            return s["bitis_hedef"] or "-"
+        if col == 5:
+            return f"{s['on_sart_sayisi']} / {s['devam_sayisi']}"
+        return None
 
 
 class CA7SayfasiMixin:
@@ -94,9 +165,14 @@ class CA7SayfasiMixin:
         sol_kutu = QGroupBox("CA-7 İşleri")
         sol_duzen = QVBoxLayout(sol_kutu)
 
+        self._ca7_ara_timer = QTimer(sayfa)
+        self._ca7_ara_timer.setSingleShot(True)
+        self._ca7_ara_timer.setInterval(220)
+        self._ca7_ara_timer.timeout.connect(self._ca7_tablo_yenile)
+
         self.txt_ca7_ara = QLineEdit()
         self.txt_ca7_ara.setPlaceholderText("Job adı ara (ör. ORNEK01, APPBAT)...")
-        self.txt_ca7_ara.textChanged.connect(self._ca7_tablo_yenile)
+        self.txt_ca7_ara.textChanged.connect(lambda _t: self._ca7_ara_timer.start())
         sol_duzen.addWidget(self.txt_ca7_ara)
 
         filtre_satir = QHBoxLayout()
@@ -104,19 +180,22 @@ class CA7SayfasiMixin:
         self.chk_ca7_aktif.stateChanged.connect(self._ca7_tablo_yenile)
         self.chk_ca7_bagli = QCheckBox("Sadece Bağımlı")
         self.chk_ca7_bagli.stateChanged.connect(self._ca7_tablo_yenile)
+        self.chk_ca7_bc = QCheckBox("/ Göster")
+        self.chk_ca7_bc.setToolTip("Beraber çalışmaz (/JCL - REF) kayıtlarını listede göster")
+        self.chk_ca7_bc.stateChanged.connect(self._ca7_tablo_yenile)
         filtre_satir.addWidget(self.chk_ca7_aktif)
         filtre_satir.addWidget(self.chk_ca7_bagli)
+        filtre_satir.addWidget(self.chk_ca7_bc)
         filtre_satir.addStretch(1)
         sol_duzen.addLayout(filtre_satir)
 
-        self.tbl_ca7_isler = QTableWidget(0, 6)
-        self.tbl_ca7_isler.setHorizontalHeaderLabels(
-            ["Job Adı", "Tür", "Aktif", "Başlangıç", "Hedef", "Ön / Dev"]
-        )
+        self._ca7_tablo_modeli = _CA7IsTabloModeli(sayfa)
+        self.tbl_ca7_isler = QTableView()
+        self.tbl_ca7_isler.setModel(self._ca7_tablo_modeli)
         self.tbl_ca7_isler.setAlternatingRowColors(True)
-        self.tbl_ca7_isler.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl_ca7_isler.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_ca7_isler.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.tbl_ca7_isler.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+        self.tbl_ca7_isler.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.tbl_ca7_isler.setSelectionMode(QTableView.SelectionMode.SingleSelection)
         self.tbl_ca7_isler.verticalHeader().setVisible(False)
         self.tbl_ca7_isler.verticalHeader().setDefaultSectionSize(26)
         hdr = self.tbl_ca7_isler.horizontalHeader()
@@ -124,8 +203,8 @@ class CA7SayfasiMixin:
         for col_i, w in ((1, 48), (2, 48), (3, 72), (4, 66), (5, 70)):
             hdr.setSectionResizeMode(col_i, QHeaderView.ResizeMode.Fixed)
             self.tbl_ca7_isler.setColumnWidth(col_i, w)
-        self.tbl_ca7_isler.itemSelectionChanged.connect(self._ca7_is_secildi)
-        self.tbl_ca7_isler.cellDoubleClicked.connect(lambda _r, _c: self._ca7_is_secildi())
+        self.tbl_ca7_isler.selectionModel().currentRowChanged.connect(self._ca7_satir_degisti)
+        self.tbl_ca7_isler.doubleClicked.connect(lambda _idx: self._ca7_is_secildi())
         sol_duzen.addWidget(self.tbl_ca7_isler, 1)
         ana_splitter.addWidget(sol_kutu)
 
@@ -289,6 +368,13 @@ class CA7SayfasiMixin:
         silinen_duzen.addWidget(self.tbl_ca7_silinen, 1)
         sekmeler.addTab(silinen_sayfa, "Silinen Akışlar")
 
+        self._ca7_sekmeler = sekmeler
+        self._ca7_sema_guncel = False
+        self._ca7_agac_guncel = False
+        self._ca7_kunye_guncel = False
+        self._ca7_sablon_guncel = False
+        self._ca7_sekmeler.currentChanged.connect(self._ca7_sekme_degisti)
+
         sag_duzen.addWidget(sekmeler, 1)
         ana_splitter.addWidget(sag_kutu)
         ana_splitter.setSizes([380, 740])
@@ -319,32 +405,29 @@ class CA7SayfasiMixin:
             arama=self.txt_ca7_ara.text(),
             sadece_aktif=self.chk_ca7_aktif.isChecked(),
             sadece_bagli=self.chk_ca7_bagli.isChecked(),
+            beraber_calismaz_goster=self.chk_ca7_bc.isChecked(),
         )
-        self.tbl_ca7_isler.blockSignals(True)
-        self.tbl_ca7_isler.setRowCount(len(satirlar))
-        for r, s in enumerate(satirlar):
-            degerler = [
-                s["job_adi"],
-                s["tur"],
-                "Evet" if s["aktif"] else "Hayır",
-                s["baslangic"] or "-",
-                s["bitis_hedef"] or "-",
-                f"{s['on_sart_sayisi']} / {s['devam_sayisi']}",
-            ]
-            for c, val in enumerate(degerler):
-                it = QTableWidgetItem(val)
-                if c in (1, 2, 3, 4, 5):
-                    it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.tbl_ca7_isler.setItem(r, c, it)
-        self.tbl_ca7_isler.blockSignals(False)
+        sel_model = self.tbl_ca7_isler.selectionModel()
+        if sel_model is not None:
+            sel_model.blockSignals(True)
+        self._ca7_tablo_modeli.veri_guncelle(satirlar)
+        if sel_model is not None:
+            sel_model.blockSignals(False)
+
+    def _ca7_satir_degisti(self, current: QModelIndex, _previous: QModelIndex) -> None:
+        if not current.isValid():
+            return
+        job = self._ca7_tablo_modeli.job_adi_getir(current.row())
+        if job:
+            self._ca7_detay_goster(job)
 
     def _ca7_is_secildi(self) -> None:
-        satir = self.tbl_ca7_isler.currentRow()
-        if satir < 0:
+        idx = self.tbl_ca7_isler.currentIndex()
+        if not idx.isValid():
             return
-        it = self.tbl_ca7_isler.item(satir, 0)
-        if it:
-            self._ca7_detay_goster(it.text())
+        job = self._ca7_tablo_modeli.job_adi_getir(idx.row())
+        if job:
+            self._ca7_detay_goster(job)
 
     def _ca7_baglanti_cift_tikla(self, job_adi: str) -> None:
         hedef = str(job_adi or "").strip().upper()
@@ -382,6 +465,57 @@ class CA7SayfasiMixin:
             secili_schid = self.cmb_ca7_schid.currentData() or None
             self._ca7_detay_goster(job_adi, schid=secili_schid)
 
+    def _ca7_sekme_degisti(self, indeks: int) -> None:
+        """Görünmeyen ağır sekmeleri (Ağaç Listesi, Akış Şablonu, Künye) yalnızca açıldığında doldurur."""
+        if not self._ca7_son_detay:
+            return
+        detay = self._ca7_son_detay
+        if indeks == 0 and not self._ca7_sema_guncel:
+            if hasattr(self, "w_ca7_sema"):
+                self.w_ca7_sema.ciz(detay)
+            self._ca7_sema_guncel = True
+        elif indeks == 1 and not self._ca7_agac_guncel:
+            self._ca7_agac_doldur(self.tree_ca7_on, self.lbl_ca7_on_ozet, detay["on_sart_agaci"])
+            self._ca7_agac_doldur(self.tree_ca7_dev, self.lbl_ca7_dev_ozet, detay["devam_agaci"])
+            self._ca7_agac_guncel = True
+        elif indeks == 2 and not self._ca7_kunye_guncel:
+            self._ca7_kunye_doldur(detay["is"])
+            self._ca7_kunye_guncel = True
+        elif indeks == 3 and not self._ca7_sablon_guncel:
+            self._ca7_sablon_doldur_gerekirse()
+
+    def _ca7_sablon_doldur_gerekirse(self) -> None:
+        if self._ca7_son_detay and not self._ca7_sablon_guncel and hasattr(self, "txt_ca7_sablon"):
+            self.txt_ca7_sablon.setPlainText(ca7_akis_metni_uret(self._ca7_son_detay))
+            self._ca7_sablon_guncel = True
+
+    def _ca7_kunye_doldur(self, is_b: dict[str, Any]) -> None:
+        if not hasattr(self, "tbl_ca7_kunye"):
+            return
+        son_ham = is_b.get("son_calisma", "") or "-"
+        son_trh = is_b.get("son_calisma_tarih", "") or "-"
+        son_gosterim = f"{son_trh}  ({son_ham})" if son_ham != "-" and son_trh != son_ham else son_ham
+        kunye_satirlari = [
+            ("JOB", is_b["job_adi"], "İş (Job) adı"),
+            ("JCL ID", is_b.get("jcl_id", "") or "-", "JCL kütüphane indeksi"),
+            ("MEMBER", is_b.get("member", "") or "-", "JCL PDS üye adı"),
+            ("SYSTEM", is_b.get("system", "") or "-", "Sistem / uygulama adı"),
+            ("USER ID", is_b.get("user_id", "") or "-", "Kullanıcı kimliği"),
+            ("MAIN ID", is_b.get("tur", "") or "-", "Çalışacağı ortam (ALL / XPJ / SY1)"),
+            ("PROSE", is_b.get("prose", "") or "-", "Prose doküman numarası (*NONE* = yok)"),
+            ("SCHED", "YES (Aktif)" if is_b.get("aktif", True) else "NO (Pasif)", "Otomatik çizelgeleniyor mu"),
+            ("STEPS", str(is_b.get("step_sayisi", 0)), "JCL içindeki adım (STEP) sayısı"),
+            ("DDS", str(is_b.get("dd_sayisi", 0)), "JCL içindeki DD (dosya tanım) sayısı"),
+            ("RUNS", str(is_b.get("calisma_sayisi", 0)), "Toplam çalışma sayısı"),
+            ("LAST-RUN", son_gosterim, "Son çalışma (Jülyen YYDDD/HHMM → tarih)"),
+            ("CALENDAR", is_b.get("takvim", "") or "-", "Kullanılan CA-7 takvim adı"),
+        ]
+        self.tbl_ca7_kunye.setRowCount(len(kunye_satirlari))
+        for r, (alan, deger, aciklama) in enumerate(kunye_satirlari):
+            self.tbl_ca7_kunye.setItem(r, 0, QTableWidgetItem(alan))
+            self.tbl_ca7_kunye.setItem(r, 1, QTableWidgetItem(deger))
+            self.tbl_ca7_kunye.setItem(r, 2, QTableWidgetItem(aciklama))
+
     def _ca7_detay_goster(self, job_adi: str, schid: str | None = None) -> None:
         try:
             detay = self.ca7_db.is_detay(job_adi, schid=schid)
@@ -399,18 +533,25 @@ class CA7SayfasiMixin:
             self.cmb_ca7_schid.blockSignals(False)
 
         self._ca7_son_detay = detay
+        self._ca7_sema_guncel = False
+        self._ca7_agac_guncel = False
+        self._ca7_kunye_guncel = False
+        self._ca7_sablon_guncel = False
         is_b = detay["is"]
-        # Sol iş listesinde yeni merkez işi seçili hale getir (sinyal döngüsü olmadan)
-        if hasattr(self, "tbl_ca7_isler"):
-            self.tbl_ca7_isler.blockSignals(True)
-            hedef_ad = str(is_b["job_adi"]).upper()
-            for row_i in range(self.tbl_ca7_isler.rowCount()):
-                item_ad = self.tbl_ca7_isler.item(row_i, 0)
-                if item_ad and item_ad.text().upper() == hedef_ad:
-                    self.tbl_ca7_isler.selectRow(row_i)
-                    self.tbl_ca7_isler.scrollToItem(item_ad)
-                    break
-            self.tbl_ca7_isler.blockSignals(False)
+
+        # Sol iş listesinde yeni merkez işi O(1) indeksle seçili hale getir (sinyal döngüsü olmadan)
+        if hasattr(self, "tbl_ca7_isler") and hasattr(self, "_ca7_tablo_modeli"):
+            satir_no = self._ca7_tablo_modeli.satir_bul(str(is_b["job_adi"]))
+            if satir_no >= 0:
+                sel_model = self.tbl_ca7_isler.selectionModel()
+                if sel_model is not None:
+                    sel_model.blockSignals(True)
+                idx_model = self._ca7_tablo_modeli.index(satir_no, 0)
+                self.tbl_ca7_isler.selectRow(satir_no)
+                self.tbl_ca7_isler.scrollTo(idx_model)
+                if sel_model is not None:
+                    sel_model.blockSignals(False)
+
         aktif_yazi = "Aktif" if is_b["aktif"] else "Pasif"
         self.lbl_ca7_secili.setText(
             f"Seçili İş: {is_b['job_adi']}  •  Tür: {is_b['tur'] or '-'}  •  "
@@ -419,45 +560,7 @@ class CA7SayfasiMixin:
             f"Doğrudan Devam: {len(detay['dogrudan_devamlar'])}"
         )
 
-        # Görsel akış şemasını çiz
-        if hasattr(self, "w_ca7_sema"):
-            self.w_ca7_sema.ciz(detay)
-
-        # Ağaçları sonuna kadar doldur ve genişlet
-        self._ca7_agac_doldur(self.tree_ca7_on, self.lbl_ca7_on_ozet, detay["on_sart_agaci"])
-        self._ca7_agac_doldur(self.tree_ca7_dev, self.lbl_ca7_dev_ozet, detay["devam_agaci"])
-
-        # Okunabilir metin şablonunu güncelle
-        if hasattr(self, "txt_ca7_sablon"):
-            self.txt_ca7_sablon.setPlainText(ca7_akis_metni_uret(detay))
-
-        # CA-7 İş Künyesi (LJOB 12 sütun) tablosunu doldur
-        if hasattr(self, "tbl_ca7_kunye"):
-            son_ham = is_b.get("son_calisma", "") or "-"
-            son_trh = is_b.get("son_calisma_tarih", "") or "-"
-            son_gosterim = f"{son_trh}  ({son_ham})" if son_ham != "-" and son_trh != son_ham else son_ham
-            kunye_satirlari = [
-                ("JOB", is_b["job_adi"], "İş (Job) adı"),
-                ("JCL ID", is_b.get("jcl_id", "") or "-", "JCL kütüphane indeksi"),
-                ("MEMBER", is_b.get("member", "") or "-", "JCL PDS üye adı"),
-                ("SYSTEM", is_b.get("system", "") or "-", "Sistem / uygulama adı"),
-                ("USER ID", is_b.get("user_id", "") or "-", "Kullanıcı kimliği"),
-                ("MAIN ID", is_b.get("tur", "") or "-", "Çalışacağı ortam (ALL / XPJ / SY1)"),
-                ("PROSE", is_b.get("prose", "") or "-", "Prose doküman numarası (*NONE* = yok)"),
-                ("SCHED", "YES (Aktif)" if is_b.get("aktif", True) else "NO (Pasif)", "Otomatik çizelgeleniyor mu"),
-                ("STEPS", str(is_b.get("step_sayisi", 0)), "JCL içindeki adım (STEP) sayısı"),
-                ("DDS", str(is_b.get("dd_sayisi", 0)), "JCL içindeki DD (dosya tanım) sayısı"),
-                ("RUNS", str(is_b.get("calisma_sayisi", 0)), "Toplam çalışma sayısı"),
-                ("LAST-RUN", son_gosterim, "Son çalışma (Jülyen YYDDD/HHMM → tarih)"),
-                ("CALENDAR", is_b.get("takvim", "") or "-", "Kullanılan CA-7 takvim adı"),
-            ]
-            self.tbl_ca7_kunye.setRowCount(len(kunye_satirlari))
-            for r, (alan, deger, aciklama) in enumerate(kunye_satirlari):
-                self.tbl_ca7_kunye.setItem(r, 0, QTableWidgetItem(alan))
-                self.tbl_ca7_kunye.setItem(r, 1, QTableWidgetItem(deger))
-                self.tbl_ca7_kunye.setItem(r, 2, QTableWidgetItem(aciklama))
-
-        # Çalışma saatleri tablosu
+        # Çalışma saatleri tablosu (her zaman hafif, doğrudan güncelle)
         zamanlar = detay["zamanlamalar"]
         self.tbl_ca7_zaman.setRowCount(len(zamanlar))
         for r, z in enumerate(zamanlar):
@@ -485,73 +588,85 @@ class CA7SayfasiMixin:
             for c, val in enumerate(degerler):
                 self.tbl_ca7_zaman.setItem(r, c, QTableWidgetItem(val))
 
+        # Yalnızca aktif sekmeyi hemen çiz; diğer sekmeler açıldığında tembel yüklenir
+        aktif_sekme = self._ca7_sekmeler.currentIndex() if hasattr(self, "_ca7_sekmeler") else 0
+        self._ca7_sekme_degisti(aktif_sekme)
+
     def _ca7_agac_doldur(
         self,
         agac_widget: QTreeWidget,
         ozet_label: QLabel,
         agac_veri: dict[str, Any],
     ) -> None:
-        agac_widget.clear()
+        agac_widget.setUpdatesEnabled(False)
+        try:
+            agac_widget.clear()
 
-        def _ekle(ebeveyn: QTreeWidgetItem | None, dugum: dict[str, Any]) -> QTreeWidgetItem:
-            ad = dugum["job_adi"]
-            seviye = int(dugum.get("derinlik", 0))
-            tur = str(dugum.get("tur", "") or "-")
-            bc = bool(dugum.get("beraber_calismaz", beraber_calismaz_mi(ad)))
-            if dugum.get("dongu"):
-                durum = f"{tur} / DÖNGÜ"
-            elif bc:
-                durum = "Beraber Çalışmaz"
-            elif tur == "REF":
-                durum = "Dış / REF"
+            def _ekle(ebeveyn: QTreeWidgetItem | None, dugum: dict[str, Any]) -> QTreeWidgetItem:
+                ad = dugum["job_adi"]
+                seviye = int(dugum.get("derinlik", 0))
+                tur = str(dugum.get("tur", "") or "-")
+                bc = bool(dugum.get("beraber_calismaz", beraber_calismaz_mi(ad)))
+                if dugum.get("dongu"):
+                    durum = f"{tur} / DÖNGÜ"
+                elif bc:
+                    durum = "Beraber Çalışmaz"
+                elif tur == "REF":
+                    durum = "Dış / REF"
+                else:
+                    durum = f"{tur} / {'Aktif' if dugum.get('aktif', True) else 'Pasif'}"
+
+                ek_etiket = ""
+                if dugum.get("dongu"):
+                    ek_etiket = " [DÖNGÜ]"
+                elif bc:
+                    ek_etiket = " [BERABER ÇALIŞMAZ]"
+                etiket = f"[S{seviye}] {ad}{ek_etiket}"
+                saat = str(dugum.get("zaman_ozeti", "") or "-")
+                if saat == "Zamanlama yok":
+                    saat = "-"
+                satir_item = QTreeWidgetItem([etiket, saat, durum])
+                satir_item.setData(0, Qt.ItemDataRole.UserRole, ad)
+                if bc:
+                    asil_ad = ad.lstrip("/") or ad
+                    aciklama = (
+                        f"{ad} — Beraber Çalışmama (Mutual Exclusion) Kuralı\n"
+                        f"'{asil_ad}' işiyle aynı anda çalışmamayı ifade eder; alt dalları açılmaz.\n"
+                        "İlgili işe gitmek için çift tıklayın."
+                    )
+                    for col_i in range(3):
+                        satir_item.setToolTip(col_i, aciklama)
+                if seviye == 0:
+                    f = satir_item.font(0)
+                    f.setBold(True)
+                    satir_item.setFont(0, f)
+                if dugum.get("dongu"):
+                    satir_item.setForeground(0, QColor("#DC2626"))
+                    satir_item.setForeground(2, QColor("#DC2626"))
+                elif bc:
+                    satir_item.setForeground(0, QColor("#DB2777"))
+                    satir_item.setForeground(2, QColor("#DB2777"))
+                elif tur == "REF":
+                    satir_item.setForeground(0, QColor("#6B7280"))
+                    satir_item.setForeground(2, QColor("#6B7280"))
+                elif tur == "XPJ":
+                    satir_item.setForeground(2, QColor("#2563EB"))
+                if ebeveyn is None:
+                    agac_widget.addTopLevelItem(satir_item)
+                else:
+                    ebeveyn.addChild(satir_item)
+                for cocuk in dugum.get("cocuklar", []):
+                    _ekle(satir_item, cocuk)
+                return satir_item
+
+            _ekle(None, agac_veri["kok"])
+            if int(agac_veri.get("toplam_bagli_is", 0)) > 300:
+                agac_widget.expandToDepth(1)
             else:
-                durum = f"{tur} / {'Aktif' if dugum.get('aktif', True) else 'Pasif'}"
+                agac_widget.expandAll()
+        finally:
+            agac_widget.setUpdatesEnabled(True)
 
-            ek_etiket = ""
-            if dugum.get("dongu"):
-                ek_etiket = " [DÖNGÜ]"
-            elif bc:
-                ek_etiket = " [BERABER ÇALIŞMAZ]"
-            etiket = f"[S{seviye}] {ad}{ek_etiket}"
-            saat = str(dugum.get("zaman_ozeti", "") or "-")
-            if saat == "Zamanlama yok":
-                saat = "-"
-            satir_item = QTreeWidgetItem([etiket, saat, durum])
-            satir_item.setData(0, Qt.ItemDataRole.UserRole, ad)
-            if bc:
-                asil_ad = ad.lstrip("/") or ad
-                aciklama = (
-                    f"{ad} — Beraber Çalışmama (Mutual Exclusion) Kuralı\n"
-                    f"'{asil_ad}' işiyle aynı anda çalışmamayı ifade eder; alt dalları açılmaz.\n"
-                    "İlgili işe gitmek için çift tıklayın."
-                )
-                for col_i in range(3):
-                    satir_item.setToolTip(col_i, aciklama)
-            if seviye == 0:
-                f = satir_item.font(0)
-                f.setBold(True)
-                satir_item.setFont(0, f)
-            if dugum.get("dongu"):
-                satir_item.setForeground(0, QColor("#DC2626"))
-                satir_item.setForeground(2, QColor("#DC2626"))
-            elif bc:
-                satir_item.setForeground(0, QColor("#DB2777"))
-                satir_item.setForeground(2, QColor("#DB2777"))
-            elif tur == "REF":
-                satir_item.setForeground(0, QColor("#6B7280"))
-                satir_item.setForeground(2, QColor("#6B7280"))
-            elif tur == "XPJ":
-                satir_item.setForeground(2, QColor("#2563EB"))
-            if ebeveyn is None:
-                agac_widget.addTopLevelItem(satir_item)
-            else:
-                ebeveyn.addChild(satir_item)
-            for cocuk in dugum.get("cocuklar", []):
-                _ekle(satir_item, cocuk)
-            return satir_item
-
-        _ekle(None, agac_veri["kok"])
-        agac_widget.expandAll()
         bc_n = int(agac_veri.get("beraber_calismaz_sayisi", 0))
         bc_not = f" ({bc_n} beraber çalışmaz)" if bc_n > 0 else ""
         ek = "  •  ⚠ Döngü tespit edildi" if agac_veri.get("dongu_var") else ""
@@ -639,6 +754,7 @@ class CA7SayfasiMixin:
         if not self._ca7_son_detay:
             QMessageBox.information(self, "Bilgi", "Lütfen önce soldan bir job seçin.")
             return
+        self._ca7_sablon_doldur_gerekirse()
         pano = QApplication.clipboard()
         if pano is not None:
             pano.setText(self.txt_ca7_sablon.toPlainText())
@@ -648,6 +764,7 @@ class CA7SayfasiMixin:
         if not self._ca7_son_detay:
             QMessageBox.information(self, "Bilgi", "Lütfen önce soldan bir job seçin.")
             return
+        self._ca7_sablon_doldur_gerekirse()
         job = self._ca7_son_detay["is"]["job_adi"].replace("/", "_")
         varsayilan = Path.cwd() / "cikti_raporlar" / f"CA7_Akis_{job}.txt"
         dosya, _ = QFileDialog.getSaveFileName(

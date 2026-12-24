@@ -1,5 +1,15 @@
 # Değişiklik Günlüğü (CHANGELOG)
 
+## [v0.20.1] - 2026-12-24
+### İyileştirildi / Düzeltildi
+- **CA-7 Büyük Veri Performansı — Not Responding Çözümü (`app/ca7/db.py`, `app/ca7/sema.py`, `app/ui/sayfalar/ca7.py`):**
+  - **Sanal İş Tablosu (`QTableView` + `_CA7IsTabloModeli`) + 220 ms Arama Debounce:** 12.000+ işlik gerçek CA-7 dosyalarında her tuş vuruşunda donma sorunu giderildi; merkez iş seçimi `O(1)` indekse alındı.
+  - **Bellek İçi CA-7 Graf Önbelleği:** Her iş tıklamasında tüm SQLite tablolarının baştan okunması kaldırıldı; yükleme/senkron/temizleme işlemlerinde otomatik sıfırlanır.
+  - **Tembel Sekmeler (Lazy Tabs):** *Ağaç Listesi*, *İş Künyesi* ve *Akış Şablonu* yalnızca kullanıcı o sekmeye geçtiğinde doldurulur; 300+ düğümlü ağaçlarda ilk 2 seviye açılır.
+  - **Akıllı Derinlik Penceresi (`Derinlik: Oto / ±2 / ±3 / ±5 / ±10 / Tümü`):** 80+ bağlı düğümlü dev akışlarda (ör. 2.500+ iş) şema varsayılan olarak `±3` seviye ile anında açılır; kullanıcı isterse derinliği artırabilir veya kartlara çift tıklayarak zincirde yürüyebilir.
+  - **Yüksek Performanslı Şema Çizimi:** Kartlar tek `paint()` + `DeviceCoordinateCache` ile (`QPainterPath.subtracted` olmadan) çizilir; binlerce ok en fazla 6 birleşik `QPainterPath` katmanında toplanır; PNG çıktısında bellek taşmasını önleyen üst boyut sınırı eklendi.
+- **CA-7 `/` Beraber Çalışmaz Filtreleri:** Sol iş listesinde `/` (`REF`) kayıtları varsayılan olarak gizlenir (`/` Göster kutucuğu ile açılabilir); şema üst çubuğuna da pembe `/` kartlarını tek tıkla gizleme/gösterme kutucuğu eklendi.
+
 ## [v0.20.0] - 2026-12-22
 ### Eklendi / İyileştirildi
 - **CA-7 `/JCL` Beraber Çalışmaz Ayrımı (`app/ca7/`):** `/` önekli negatif bağımlılıkların normal ön şartlardan ayrılması, görsel şema ve şablonlarda ayrı gösterimi.

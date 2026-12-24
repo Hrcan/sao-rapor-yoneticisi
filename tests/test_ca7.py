@@ -433,6 +433,41 @@ class CA7Testleri(unittest.TestCase):
         for kaynak, hedef, _dongu, _bc in [*on_kenar, *dev_kenar]:
             self.assertLess(birlesik[kaynak]["katman"], birlesik[hedef]["katman"])
 
+    def test_is_listele_slash_varsayilan_gizli_ve_onbellek(self) -> None:
+        veri = ca7_metin_ayristir(ORNEK_METIN, kaynak_dosya="slash_filtre.txt")
+        self.ca7_db.veri_yukle(veri, temizle=True)
+
+        varsayilan = [s["job_adi"] for s in self.ca7_db.is_listele()]
+        self.assertIn("FINBAT02", varsayilan)
+        self.assertNotIn("/EXTPAY01", varsayilan)
+
+        tum = [s["job_adi"] for s in self.ca7_db.is_listele(beraber_calismaz_goster=True)]
+        self.assertIn("/EXTPAY01", tum)
+
+        # Temizle sonrası önbellek sıfırlanmalı
+        self.ca7_db.tumunu_temizle()
+        self.assertEqual(self.ca7_db.is_listele(beraber_calismaz_goster=True), [])
+        self.assertFalse(self.ca7_db.is_var_mi("FINBAT02"))
+
+    def test_sema_katmanla_derinlik_ve_slash_filtre(self) -> None:
+        from app.ca7.sema import _agac_katmanla
+
+        veri = ca7_metin_ayristir(ORNEK_METIN, kaynak_dosya="derinlik.txt")
+        self.ca7_db.veri_yukle(veri, temizle=True)
+        detay = self.ca7_db.is_detay("FINBAT03")
+
+        # maks_seviye=1 iken FINBAT01 (seviye 2) gelmemeli
+        on_1, _ = _agac_katmanla(detay["on_sart_agaci"], -1, maks_seviye=1)
+        self.assertIn("FINBAT02", on_1)
+        self.assertNotIn("FINBAT01", on_1)
+
+        # beraber_calismaz_goster=False iken /EXTPAY01 gelmemeli
+        on_bc_yok, _ = _agac_katmanla(
+            detay["on_sart_agaci"], -1, maks_seviye=5, beraber_calismaz_goster=False
+        )
+        self.assertIn("FINBAT01", on_bc_yok)
+        self.assertNotIn("on:/EXTPAY01", on_bc_yok)
+
 
 if __name__ == "__main__":
     unittest.main()
