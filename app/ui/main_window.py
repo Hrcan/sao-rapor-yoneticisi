@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import fnmatch
 import os
+import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -116,6 +117,7 @@ class AnaPencere(
             self.showMaximized()
 
         self._aktif_isler: list[IsParcacigi] = []
+        self._kirli_sayfalar: set[int] = set()
         self._arayuz_kur()
         self._sag_tik_menulerini_bagla()
         self._tema_uygula(self._tema, logla=False)
@@ -129,7 +131,7 @@ class AnaPencere(
         self._kaynak_timer.setInterval(15 * 60 * 1000)
         self._kaynak_timer.timeout.connect(self._periyodik_kaynak_logla)
         self._kaynak_timer.start()
-        self.tum_verileri_yenile()
+        QTimer.singleShot(0, self.tum_verileri_yenile)
 
     def _periyodik_kaynak_logla(self) -> None:
         self.db.log_ekle(
@@ -320,18 +322,17 @@ class AnaPencere(
         self.db.ayar_kaydet("tema", self._tema)
         if logla:
             self.db.log_ekle("Tema değiştirildi", f"Yeni tema: {self._tema}")
-            self._log_tablo_yenile()
-        if hasattr(self, "pnl_top_hatali"):
-            self._dashboard_yenile()
-            self._rapor_trend_yenile()
-        if hasattr(self, "_analiz_donemlerini_yukle"):
-            self._analiz_donemlerini_yukle()
-        if hasattr(self, "_kilavuz_tema_yenile"):
-            self._kilavuz_tema_yenile(self._tema)
-        if hasattr(self, "w_ca7_sema"):
-            self.w_ca7_sema.tema_ayarla(self._tema)
-        if hasattr(self, "_ana_sayfa_yenile"):
-            self._ana_sayfa_yenile()
+            self._kirli_sayfalar.update({0, 1, 4, 5, 6})
+            if hasattr(self, "_kilavuz_tema_yenile"):
+                self._kilavuz_tema_yenile(self._tema)
+            if hasattr(self, "w_ca7_sema"):
+                self.w_ca7_sema.tema_ayarla(self._tema)
+            self._sayfa_kirli_ise_yenile(self.sayfalar.currentIndex())
+        else:
+            if hasattr(self, "_kilavuz_tema_yenile"):
+                self._kilavuz_tema_yenile(self._tema)
+            if hasattr(self, "w_ca7_sema"):
+                self.w_ca7_sema.tema_ayarla(self._tema)
 
     def _tema_secildi(self) -> None:
         secilen = self.cmb_tema.currentData()
@@ -340,42 +341,46 @@ class AnaPencere(
 
     def _sayfa_degisti(self, indeks: int) -> None:
         self.sayfalar.setCurrentIndex(indeks)
+        if indeks in (0, 7, 8):
+            self._kirli_sayfalar.add(indeks)
+        self._sayfa_kirli_ise_yenile(indeks)
+
+    def _sayfa_kirli_ise_yenile(self, indeks: int) -> None:
+        """Yalnızca kullanıcı o sayfayı açtığında ilgili sayfanın verilerini yükler."""
+        if indeks not in self._kirli_sayfalar:
+            return
+        self._kirli_sayfalar.discard(indeks)
+        basla = time.perf_counter()
         if indeks == 0:
             self._ana_sayfa_yenile()
+        elif indeks == 1:
+            self._genel_bakis_donemleri_doldur()
+            self._dashboard_yenile()
+        elif indeks == 2:
+            self._donem_tablo_doldur(self.tbl_donemler)
+        elif indeks == 3:
+            self._ekip_ve_envanter_yenile()
+        elif indeks == 4:
+            self._rapor_donemlerini_yukle()
+            self._rapor_trend_listeleri_yukle()
+        elif indeks == 5:
+            self._log_tablo_yenile()
+        elif indeks == 6:
+            self._analiz_donemlerini_yukle()
         elif indeks == 7:
             self._db_sayfasi_yenile()
         elif indeks == 8:
             self._ca7_sayfasi_yenile()
+        sure_ms = (time.perf_counter() - basla) * 1000.0
+        if sure_ms >= 500.0:
+            self.db.log_ekle(
+                "Performans ölçümü",
+                f"Sayfa #{indeks} yenileme: {sure_ms:.0f} ms",
+                seviye="BILGI",
+                kaynak="perf",
+            )
 
-    # ------------------------------------------------------------------
-    # Sayfa 1: Genel Bakış (Grafana Tarzı Dashboard)
-    # ------------------------------------------------------------------
-
-    def tum_verileri_yenile(self) -> None:
-        ozet = self.db.ozet_istatistikler()
-        self.lbl_kart_donem.setText(str(ozet["donem_sayisi"]))
-        self.lbl_kart_ekip.setText(str(ozet["ekip_sayisi"]))
-        self.lbl_kart_envanter.setText(str(ozet["envanter_sayisi"]))
-        self.lbl_kart_eslesmemis.setText(str(ozet["eslesmemis_sayisi"]))
-        if hasattr(self.menu, "rozet_guncelle"):
-            anomali_toplam = self.db.anomali_ozeti(esik_yuzde=50.0)["toplam"]
-            self.menu.rozet_guncelle(ozet["eslesmemis_sayisi"], anomali_toplam)
-        if hasattr(self.menu, "durum_guncelle"):
-            try:
-                ana_mb = self.db.db_yolu.stat().st_size / (1024 * 1024) if self.db.db_yolu.exists() else 0.0
-                ana_ozet = f"Ana DB: {ana_mb:.2f} MB (WAL)"
-            except OSError:
-                ana_ozet = "Ana DB: -"
-            try:
-                ca7_kb = self.ca7_db.db_yolu.stat().st_size / 1024 if hasattr(self, "ca7_db") and self.ca7_db.db_yolu.exists() else 0.0
-                ca7_ozet = f"CA-7 DB: {ca7_kb:.0f} KB"
-            except OSError:
-                ca7_ozet = "CA-7 DB: -"
-            self.menu.durum_guncelle(ana_ozet, ca7_ozet, f"Kullanıcı: {kullanici_bilgisi()}")
-
-        self._donem_onbellek = self.db.donem_listele()
-        if hasattr(self, "donem_kutu"):
-            self.donem_kutu.setTitle(f"Yüklü Dönemler ({len(self._donem_onbellek)})")
+    def _donem_tablo_doldur(self, tablo: QTableWidget) -> None:
         donem_satirlar = [
             [
                 (donem_etiketi(d["donem"]), d["donem"]),
@@ -386,12 +391,11 @@ class AnaPencere(
             ]
             for d in self._donem_onbellek
         ]
-        _tablo_doldur(self.tbl_ozet_donemler, donem_satirlar)
-        _tablo_doldur(self.tbl_donemler, donem_satirlar)
-        self.tbl_ozet_donemler.sortItems(0, Qt.SortOrder.DescendingOrder)
-        self.tbl_donemler.sortItems(0, Qt.SortOrder.DescendingOrder)
+        _tablo_doldur(tablo, donem_satirlar)
+        tablo.sortItems(0, Qt.SortOrder.DescendingOrder)
 
-        # Dashboard dönem seçiciyi koruyarak güncelle
+    def _genel_bakis_donemleri_doldur(self) -> None:
+        self._donem_tablo_doldur(self.tbl_ozet_donemler)
         if hasattr(self, "cmb_dash_donem"):
             onceki = self.cmb_dash_donem.currentData()
             tekil_donemler = sorted({str(d["donem"]) for d in self._donem_onbellek}, reverse=True)
@@ -409,7 +413,6 @@ class AnaPencere(
             self.cmb_dash_donem.setCurrentIndex(secim_idx if secim_idx >= 0 else 0)
             self.cmb_dash_donem.blockSignals(False)
 
-        # Trend tarih aralığı seçicilerini doldur
         if hasattr(self, "cmb_trend_bas") and hasattr(self, "cmb_trend_bit"):
             artan_donemler = sorted({str(d["donem"]) for d in self._donem_onbellek})
             onceki_bas = self.cmb_trend_bas.currentData()
@@ -436,6 +439,7 @@ class AnaPencere(
             self.cmb_trend_bas.blockSignals(False)
             self.cmb_trend_bit.blockSignals(False)
 
+    def _ekip_ve_envanter_yenile(self) -> None:
         self._ekip_onbellek = self.db.ekip_listele()
         _tablo_doldur(
             self.tbl_ekipler,
@@ -456,12 +460,51 @@ class AnaPencere(
         self._envanter_tablo_yenile()
         self._eslesmemis_tablo_yenile()
         self._cakisma_tablo_yenile()
-        self._rapor_donemlerini_yukle()
-        self._rapor_trend_listeleri_yukle()
-        self._analiz_donemlerini_yukle()
-        self._log_tablo_yenile()
-        self._dashboard_yenile()
-        self._ana_sayfa_yenile()
+
+    # ------------------------------------------------------------------
+    # Sayfa 1: Genel Bakış (Grafana Tarzı Dashboard)
+    # ------------------------------------------------------------------
+
+    def tum_verileri_yenile(self) -> None:
+        basla = time.perf_counter()
+        ozet = self.db.ozet_istatistikler()
+        self.lbl_kart_donem.setText(str(ozet["donem_sayisi"]))
+        self.lbl_kart_ekip.setText(str(ozet["ekip_sayisi"]))
+        self.lbl_kart_envanter.setText(str(ozet["envanter_sayisi"]))
+        self.lbl_kart_eslesmemis.setText(str(ozet["eslesmemis_sayisi"]))
+        if hasattr(self.menu, "rozet_guncelle"):
+            anomali_toplam = self.db.anomali_ozeti(esik_yuzde=50.0)["toplam"]
+            self.menu.rozet_guncelle(ozet["eslesmemis_sayisi"], anomali_toplam)
+        if hasattr(self.menu, "durum_guncelle"):
+            try:
+                ana_mb = self.db.db_yolu.stat().st_size / (1024 * 1024) if self.db.db_yolu.exists() else 0.0
+                ana_ozet = f"Ana DB: {ana_mb:.2f} MB (WAL)"
+            except OSError:
+                ana_ozet = "Ana DB: -"
+            try:
+                ca7_kb = self.ca7_db.db_yolu.stat().st_size / 1024 if hasattr(self, "ca7_db") and self.ca7_db.db_yolu.exists() else 0.0
+                ca7_ozet = f"CA-7 DB: {ca7_kb:.0f} KB"
+            except OSError:
+                ca7_ozet = "CA-7 DB: -"
+            self.menu.durum_guncelle(ana_ozet, ca7_ozet, f"Kullanıcı: {kullanici_bilgisi()}")
+
+        self._donem_onbellek = self.db.donem_listele()
+        if hasattr(self, "donem_kutu"):
+            self.donem_kutu.setTitle(f"Yüklü Dönemler ({len(self._donem_onbellek)})")
+
+        # Tüm sayfaları kirli işaretle, ancak yalnızca o an görünen sayfayı hemen yenile
+        self._kirli_sayfalar.update({0, 1, 2, 3, 4, 5, 6, 7})
+        aktif = self.sayfalar.currentIndex() if hasattr(self, "sayfalar") else 0
+        self._sayfa_kirli_ise_yenile(aktif)
+
+        sure_ms = (time.perf_counter() - basla) * 1000.0
+        if sure_ms >= 500.0:
+            self.db.log_ekle(
+                "Performans ölçümü",
+                f"Genel yenileme (aktif sayfa #{aktif}): {sure_ms:.0f} ms",
+                seviye="BILGI",
+                kaynak="perf",
+            )
 
 
     def _yedek_al(self) -> None:

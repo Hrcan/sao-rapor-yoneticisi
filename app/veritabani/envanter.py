@@ -139,6 +139,13 @@ class EnvanterMixin:
                 r["ad"].strip().lower(): int(r["id"])
                 for r in conn.execute("SELECT id, ad FROM ekipler").fetchall()
             }
+            mevcut_env = {
+                str(r["jcl_adi"]).upper(): int(r["id"])
+                for r in conn.execute("SELECT id, jcl_adi FROM jcl_envanter").fetchall()
+            }
+            guncellenecekler: list[tuple[Any, ...]] = []
+            eklenecekler: dict[str, tuple[Any, ...]] = {}
+
             for kayit in kayitlar:
                 jcl_adi = str(kayit.get("jcl_adi", "")).strip().upper()
                 if not jcl_adi:
@@ -159,29 +166,34 @@ class EnvanterMixin:
                         yeni_ekip += 1
                     ekip_id = mevcut_ekipler[anahtar]
 
-                var_mi = conn.execute(
-                    "SELECT id FROM jcl_envanter WHERE jcl_adi = ? COLLATE NOCASE",
-                    (jcl_adi,),
-                ).fetchone()
-                if var_mi:
-                    conn.execute(
-                        """
-                        UPDATE jcl_envanter
-                        SET ekip_id = ?, aciklama = ?, guncelleme_tarihi = ?
-                        WHERE id = ?
-                        """,
-                        (ekip_id, aciklama, zaman, var_mi["id"]),
-                    )
+                mevcut_id = mevcut_env.get(jcl_adi)
+                if mevcut_id is not None:
+                    guncellenecekler.append((ekip_id, aciklama, zaman, mevcut_id))
                     guncellenen += 1
                 else:
-                    conn.execute(
-                        """
-                        INSERT INTO jcl_envanter (jcl_adi, ekip_id, aciklama, guncelleme_tarihi)
-                        VALUES (?, ?, ?, ?)
-                        """,
-                        (jcl_adi, ekip_id, aciklama, zaman),
-                    )
-                    eklenen += 1
+                    if jcl_adi not in eklenecekler:
+                        eklenen += 1
+                    else:
+                        guncellenen += 1
+                    eklenecekler[jcl_adi] = (jcl_adi, ekip_id, aciklama, zaman)
+
+            if guncellenecekler:
+                conn.executemany(
+                    """
+                    UPDATE jcl_envanter
+                    SET ekip_id = ?, aciklama = ?, guncelleme_tarihi = ?
+                    WHERE id = ?
+                    """,
+                    guncellenecekler,
+                )
+            if eklenecekler:
+                conn.executemany(
+                    """
+                    INSERT INTO jcl_envanter (jcl_adi, ekip_id, aciklama, guncelleme_tarihi)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    list(eklenecekler.values()),
+                )
 
         return {"eklenen": eklenen, "guncellenen": guncellenen, "yeni_ekip": yeni_ekip}
 
@@ -191,20 +203,19 @@ class EnvanterMixin:
 
     def eslesmemis_jcller(self) -> list[dict[str, Any]]:
         """Raporlarda geçen ancak envanterde ekip ataması olmayan tekil JCL adlarını döndürür."""
-        sorgu = """
-            WITH tum_jcller AS (
-                SELECT DISTINCT UPPER(jcl_adi) AS jcl_adi FROM hatali_isler
-                UNION
-                SELECT DISTINCT UPPER(jcl_adi) AS jcl_adi FROM uzun_isler
-            )
-            SELECT t.jcl_adi
-            FROM tum_jcller t
-            LEFT JOIN jcl_envanter j ON UPPER(j.jcl_adi) = t.jcl_adi
-            WHERE j.id IS NULL OR j.ekip_id IS NULL
-            ORDER BY t.jcl_adi
-        """
         with self._baglanti() as conn:
-            return [dict(r) for r in conn.execute(sorgu).fetchall()]
+            atanmis = {
+                str(r[0]).upper()
+                for r in conn.execute(
+                    "SELECT jcl_adi FROM jcl_envanter WHERE ekip_id IS NOT NULL"
+                ).fetchall()
+            }
+            tum_jcller: set[str] = set()
+            for r in conn.execute("SELECT DISTINCT jcl_adi FROM hatali_isler").fetchall():
+                tum_jcller.add(str(r[0]).upper())
+            for r in conn.execute("SELECT DISTINCT jcl_adi FROM uzun_isler").fetchall():
+                tum_jcller.add(str(r[0]).upper())
+            return [{"jcl_adi": jcl} for jcl in sorted(tum_jcller - atanmis)]
 
     def desen_ile_ekip_ata(
         self,

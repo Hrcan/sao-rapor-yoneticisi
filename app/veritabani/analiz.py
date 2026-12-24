@@ -245,39 +245,25 @@ class AnalizMixin:
                 (did,),
             ).fetchone()[0]
         )
+        env_map = AnalizMixin._envanter_haritasi(conn)
+        ekip_sayac: dict[str, int] = {}
+        toplam_jcl_satir = 0
+        eslesen_jcl_satir = 0
+        for r in conn.execute(
+            "SELECT jcl_adi FROM hatali_isler WHERE donem_id = ?", (did,)
+        ).fetchall():
+            toplam_jcl_satir += 1
+            ekip_ad, _ = env_map.get(str(r[0]).upper(), ("Eşleşmemiş", "Atanmamış"))
+            if ekip_ad != "Eşleşmemiş":
+                eslesen_jcl_satir += 1
+            ekip_sayac[ekip_ad] = ekip_sayac.get(ekip_ad, 0) + 1
+
         ekip_hatali = [
-            dict(r)
-            for r in conn.execute(
-                """
-                SELECT COALESCE(e.ad, 'Eşleşmemiş') AS etiket, COUNT(*) AS deger
-                FROM hatali_isler h
-                LEFT JOIN jcl_envanter j ON UPPER(j.jcl_adi) = UPPER(h.jcl_adi)
-                LEFT JOIN ekipler e ON e.id = j.ekip_id
-                WHERE h.donem_id = ?
-                GROUP BY COALESCE(e.ad, 'Eşleşmemiş')
-                ORDER BY deger DESC, etiket
-                LIMIT 8
-                """,
-                (did,),
-            ).fetchall()
+            {"etiket": k, "deger": v}
+            for k, v in sorted(ekip_sayac.items(), key=lambda x: (-x[1], x[0]))[:8]
         ]
 
         eslesme_orani = 0.0
-        toplam_jcl_satir = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM hatali_isler WHERE donem_id = ?", (did,)
-            ).fetchone()[0]
-        )
-        eslesen_jcl_satir = int(
-            conn.execute(
-                """
-                SELECT COUNT(*) FROM hatali_isler h
-                JOIN jcl_envanter j ON UPPER(j.jcl_adi) = UPPER(h.jcl_adi)
-                WHERE h.donem_id = ? AND j.ekip_id IS NOT NULL
-                """,
-                (did,),
-            ).fetchone()[0]
-        )
         if toplam_jcl_satir > 0:
             eslesme_orani = round((eslesen_jcl_satir / toplam_jcl_satir) * 100.0, 1)
 

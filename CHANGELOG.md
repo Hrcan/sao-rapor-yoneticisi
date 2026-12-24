@@ -1,5 +1,13 @@
 # Değişiklik Günlüğü (CHANGELOG)
 
+## [v0.20.2] - 2026-12-24
+### İyileştirildi / Düzeltildi
+- **Açılış ve Veri Yükleme Donması Çözümü (`app/veritabani/`, `app/ui/main_window.py`, `app/ca7/db.py`):**
+  - **İndekssiz `UPPER(...)` SQL JOIN'leri Kaldırıldı:** `hatali_rapor_getir`, `uzun_rapor_getir`, `eslesmemis_jcller` ve `dashboard_verileri` sorguları bellek içi `O(1)` envanter haritası ve küme farkına geçirildi.
+  - **Tembel Sayfa Yenileme (Lazy Pages):** Açılışta ve veri yükleme sonrasında 10 sayfanın tamamı yerine yalnızca o an görünen sayfa yenilenir; diğer sayfalar menüden açıldığında yüklenir. Pencere açılış yenilemesi `QTimer.singleShot(0)` ile ertelenerek arayüzün anında görünmesi sağlandı.
+  - **Toplu `executemany()` Dönüşümü:** `CA7Veritabani.veri_yukle` (45.000 tekil SQL → 3 toplu `executemany`) ve `envanter_toplu_aktar` toplu yazıma geçirildi.
+  - **Tablo Çizim & Süre Ölçümü:** `_tablo_doldur` içine `setUpdatesEnabled(False)` eklendi; 500 ms üzeri sayfa yenilemeleri `Loglar` sekmesine milisaniye bazlı kaydedilir.
+
 ## [v0.20.1] - 2026-12-24
 ### İyileştirildi / Düzeltildi
 - **CA-7 Büyük Veri Performansı — Not Responding Çözümü (`app/ca7/db.py`, `app/ca7/sema.py`, `app/ui/sayfalar/ca7.py`):**

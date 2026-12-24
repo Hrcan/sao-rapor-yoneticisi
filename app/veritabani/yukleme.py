@@ -199,21 +199,29 @@ class YuklemeMixin:
         kategoriler: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         sorgu = """
-            SELECT
-                h.jcl_adi,
-                h.hata_sayi,
-                h.son_hata_trh,
-                h.hata_sayi_yillik,
-                COALESCE(e.ad, 'Eşleşmemiş') AS ekip_adi,
-                COALESCE(e.kategori, 'Eşleşmemiş') AS kategori
-            FROM hatali_isler h
-            LEFT JOIN jcl_envanter j ON UPPER(j.jcl_adi) = UPPER(h.jcl_adi)
-            LEFT JOIN ekipler e ON e.id = j.ekip_id
-            WHERE h.donem_id = ?
-            ORDER BY h.hata_sayi DESC, h.jcl_adi
+            SELECT jcl_adi, hata_sayi, son_hata_trh, hata_sayi_yillik
+            FROM hatali_isler
+            WHERE donem_id = ?
+            ORDER BY hata_sayi DESC, jcl_adi
         """
         with self._baglanti() as conn:
-            satirlar = [dict(r) for r in conn.execute(sorgu, (donem_id,)).fetchall()]
+            env_map = self._envanter_haritasi(conn)
+            satirlar: list[dict[str, Any]] = []
+            for r in conn.execute(sorgu, (donem_id,)).fetchall():
+                jcl = str(r["jcl_adi"])
+                ekip, kat = env_map.get(jcl.upper(), ("Eşleşmemiş", "Eşleşmemiş"))
+                if ekip == "Eşleşmemiş":
+                    kat = "Eşleşmemiş"
+                satirlar.append(
+                    {
+                        "jcl_adi": jcl,
+                        "hata_sayi": r["hata_sayi"],
+                        "son_hata_trh": r["son_hata_trh"],
+                        "hata_sayi_yillik": r["hata_sayi_yillik"],
+                        "ekip_adi": ekip,
+                        "kategori": kat,
+                    }
+                )
         if kategoriler:
             secili = {k.strip().lower() for k in kategoriler}
             satirlar = [s for s in satirlar if s["kategori"].strip().lower() in secili]
@@ -225,20 +233,28 @@ class YuklemeMixin:
         kategoriler: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         sorgu = """
-            SELECT
-                u.jcl_adi,
-                u.calisma_sayisi,
-                u.sure_dakika,
-                COALESCE(e.ad, 'Eşleşmemiş') AS ekip_adi,
-                COALESCE(e.kategori, 'Eşleşmemiş') AS kategori
-            FROM uzun_isler u
-            LEFT JOIN jcl_envanter j ON UPPER(j.jcl_adi) = UPPER(u.jcl_adi)
-            LEFT JOIN ekipler e ON e.id = j.ekip_id
-            WHERE u.donem_id = ?
-            ORDER BY u.sure_dakika DESC, u.jcl_adi
+            SELECT jcl_adi, calisma_sayisi, sure_dakika
+            FROM uzun_isler
+            WHERE donem_id = ?
+            ORDER BY sure_dakika DESC, jcl_adi
         """
         with self._baglanti() as conn:
-            satirlar = [dict(r) for r in conn.execute(sorgu, (donem_id,)).fetchall()]
+            env_map = self._envanter_haritasi(conn)
+            satirlar: list[dict[str, Any]] = []
+            for r in conn.execute(sorgu, (donem_id,)).fetchall():
+                jcl = str(r["jcl_adi"])
+                ekip, kat = env_map.get(jcl.upper(), ("Eşleşmemiş", "Eşleşmemiş"))
+                if ekip == "Eşleşmemiş":
+                    kat = "Eşleşmemiş"
+                satirlar.append(
+                    {
+                        "jcl_adi": jcl,
+                        "calisma_sayisi": r["calisma_sayisi"],
+                        "sure_dakika": r["sure_dakika"],
+                        "ekip_adi": ekip,
+                        "kategori": kat,
+                    }
+                )
         if kategoriler:
             secili = {k.strip().lower() for k in kategoriler}
             satirlar = [s for s in satirlar if s["kategori"].strip().lower() in secili]

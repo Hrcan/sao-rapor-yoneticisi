@@ -54,23 +54,27 @@ class _SiraliTabloItem(QTableWidgetItem):
 
 def _tablo_doldur(tablo: QTableWidget, satirlar: list[list[Any]]) -> None:
     siralama = tablo.isSortingEnabled()
-    tablo.setSortingEnabled(False)
-    tablo.setRowCount(len(satirlar))
-    for r, satir in enumerate(satirlar):
-        for c, deger in enumerate(satir):
-            if isinstance(deger, tuple) and len(deger) == 2:
-                metin, anahtar = deger
-                item = _SiraliTabloItem(str(metin))
-                item.setData(Qt.ItemDataRole.UserRole, anahtar)
-            else:
-                item = QTableWidgetItem()
-                if isinstance(deger, (int, float)):
-                    item.setData(Qt.ItemDataRole.DisplayRole, deger)
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    tablo.setUpdatesEnabled(False)
+    try:
+        tablo.setSortingEnabled(False)
+        tablo.setRowCount(len(satirlar))
+        for r, satir in enumerate(satirlar):
+            for c, deger in enumerate(satir):
+                if isinstance(deger, tuple) and len(deger) == 2:
+                    metin, anahtar = deger
+                    item = _SiraliTabloItem(str(metin))
+                    item.setData(Qt.ItemDataRole.UserRole, anahtar)
                 else:
-                    item.setText("" if deger is None else str(deger))
-            tablo.setItem(r, c, item)
-    tablo.setSortingEnabled(siralama)
+                    item = QTableWidgetItem()
+                    if isinstance(deger, (int, float)):
+                        item.setData(Qt.ItemDataRole.DisplayRole, deger)
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    else:
+                        item.setText("" if deger is None else str(deger))
+                tablo.setItem(r, c, item)
+        tablo.setSortingEnabled(siralama)
+    finally:
+        tablo.setUpdatesEnabled(True)
 
 
 class KaydirilabilirMesajPenceresi(QDialog):

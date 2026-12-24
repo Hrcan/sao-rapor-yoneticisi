@@ -176,9 +176,56 @@ class CA7Veritabani:
                 conn.execute("DELETE FROM ca7_zamanlamalar")
                 conn.execute("DELETE FROM ca7_isler")
 
+            is_satirlar: list[tuple[Any, ...]] = []
+            silinecek_zaman_joblar: list[tuple[str]] = []
+            zaman_satirlar: list[tuple[Any, ...]] = []
+
             for is_kayit in isler:
                 job_adi = str(is_kayit["job_adi"]).upper()
-                conn.execute(
+                is_satirlar.append(
+                    (
+                        job_adi,
+                        str(is_kayit.get("jcl_id", "")),
+                        str(is_kayit.get("member", "")),
+                        str(is_kayit.get("system", "")),
+                        str(is_kayit.get("user_id", "")),
+                        str(is_kayit.get("tur", "")),
+                        str(is_kayit.get("prose", "")),
+                        1 if is_kayit.get("aktif", True) else 0,
+                        int(is_kayit.get("step_sayisi", 0)),
+                        int(is_kayit.get("dd_sayisi", 0)),
+                        int(is_kayit.get("calisma_sayisi", 0)),
+                        str(is_kayit.get("son_calisma", "")),
+                        str(is_kayit.get("takvim", "")),
+                        zaman,
+                    )
+                )
+                zamanlamalar = is_kayit.get("zamanlamalar", [])
+                if zamanlamalar:
+                    if not temizle:
+                        silinecek_zaman_joblar.append((job_adi,))
+                    for z in zamanlamalar:
+                        zaman_satirlar.append(
+                            (
+                                job_adi,
+                                str(z.get("schid", "")),
+                                str(z.get("roll", "")),
+                                str(z.get("dotm", "")),
+                                str(z.get("leadtm", "")),
+                                str(z.get("subtm", "")),
+                                str(z.get("startm", "")),
+                                str(z.get("repeat_int", "")),
+                                str(z.get("repeat_count", "")),
+                                str(z.get("repeat_stop", "")),
+                                str(z.get("periyot_tipi", "")),
+                                str(z.get("gunler", "")),
+                                str(z.get("aylar", "")),
+                                str(z.get("haftalar", "")),
+                            )
+                        )
+
+            if is_satirlar:
+                conn.executemany(
                     """
                     INSERT INTO ca7_isler (
                         job_adi, jcl_id, member, system, user_id, tur, prose, aktif,
@@ -200,69 +247,44 @@ class CA7Veritabani:
                         takvim = CASE WHEN excluded.takvim != '' THEN excluded.takvim ELSE ca7_isler.takvim END,
                         guncelleme_tarihi = excluded.guncelleme_tarihi
                     """,
-                    (
-                        job_adi,
-                        str(is_kayit.get("jcl_id", "")),
-                        str(is_kayit.get("member", "")),
-                        str(is_kayit.get("system", "")),
-                        str(is_kayit.get("user_id", "")),
-                        str(is_kayit.get("tur", "")),
-                        str(is_kayit.get("prose", "")),
-                        1 if is_kayit.get("aktif", True) else 0,
-                        int(is_kayit.get("step_sayisi", 0)),
-                        int(is_kayit.get("dd_sayisi", 0)),
-                        int(is_kayit.get("calisma_sayisi", 0)),
-                        str(is_kayit.get("son_calisma", "")),
-                        str(is_kayit.get("takvim", "")),
-                        zaman,
-                    ),
+                    is_satirlar,
                 )
-                zamanlamalar = is_kayit.get("zamanlamalar", [])
-                if zamanlamalar:
-                    conn.execute("DELETE FROM ca7_zamanlamalar WHERE job_adi = ?", (job_adi,))
-                    conn.executemany(
-                        """
-                        INSERT INTO ca7_zamanlamalar (
-                            job_adi, schid, roll, dotm, leadtm, subtm, startm,
-                            repeat_int, repeat_count, repeat_stop,
-                            periyot_tipi, gunler, aylar, haftalar
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        [
-                            (
-                                job_adi,
-                                str(z.get("schid", "")),
-                                str(z.get("roll", "")),
-                                str(z.get("dotm", "")),
-                                str(z.get("leadtm", "")),
-                                str(z.get("subtm", "")),
-                                str(z.get("startm", "")),
-                                str(z.get("repeat_int", "")),
-                                str(z.get("repeat_count", "")),
-                                str(z.get("repeat_stop", "")),
-                                str(z.get("periyot_tipi", "")),
-                                str(z.get("gunler", "")),
-                                str(z.get("aylar", "")),
-                                str(z.get("haftalar", "")),
-                            )
-                            for z in zamanlamalar
-                        ],
-                    )
 
-            for b in bagimliliklar:
-                conn.execute(
+            if silinecek_zaman_joblar:
+                conn.executemany(
+                    "DELETE FROM ca7_zamanlamalar WHERE job_adi = ?",
+                    silinecek_zaman_joblar,
+                )
+
+            if zaman_satirlar:
+                conn.executemany(
+                    """
+                    INSERT INTO ca7_zamanlamalar (
+                        job_adi, schid, roll, dotm, leadtm, subtm, startm,
+                        repeat_int, repeat_count, repeat_stop,
+                        periyot_tipi, gunler, aylar, haftalar
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    zaman_satirlar,
+                )
+
+            if bagimliliklar:
+                conn.executemany(
                     """
                     INSERT OR IGNORE INTO ca7_bagimliliklar (
                         kaynak_job, hedef_job, kaynak_tip, schid, leadtm
                     ) VALUES (?, ?, ?, ?, ?)
                     """,
-                    (
-                        str(b["kaynak_job"]).upper(),
-                        str(b["hedef_job"]).upper(),
-                        str(b.get("kaynak_tip", "")),
-                        str(b.get("schid", "")),
-                        str(b.get("leadtm", "")),
-                    ),
+                    [
+                        (
+                            str(b["kaynak_job"]).upper(),
+                            str(b["hedef_job"]).upper(),
+                            str(b.get("kaynak_tip", "")),
+                            str(b.get("schid", "")),
+                            str(b.get("leadtm", "")),
+                        )
+                        for b in bagimliliklar
+                    ],
                 )
 
             conn.execute(
